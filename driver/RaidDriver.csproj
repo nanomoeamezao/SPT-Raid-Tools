@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Loader Include="BepInEx.Core;BepInEx.Unity.IL2CPP;Il2CppInterop.Runtime;0Harmony" />
+    <Game Include="Assembly-CSharp;Assembly-CSharp-firstpass;BSG.GameSettings;Comfort;Comfort.Unity;CoreServices;Diz.Binding;Il2Cppmscorlib;Il2CppSystem;Il2CppSystem.Core;NetworkPackets;PlayerEnums;Sirenix.Serialization;UnityEngine.CoreModule;UnityEngine.UI;Unity.TextMeshPro;UnityEngine.AIModule;UnityEngine.PhysicsModule;Unity.AI.Navigation;UnityEngine.IMGUIModule;UnityEngine.InputLegacyModule" />
+    <Reference Include="@(Loader)" HintPath="$(Spt5GameDir)/BepInEx/core/%(Identity).dll" Private="false" />
+    <Reference Include="@(Game)" HintPath="$(Spt5GameDir)/BepInEx/interop/%(Identity).dll" Private="false" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SainProbe)' != 'true'">
+    <Compile Remove="EditorTrial.cs" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(SainProbe)' == 'true'">
+    <DefineConstants>$(DefineConstants);SAIN_PROBE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(SainProbe)' == 'true'">
+    <Reference Include="SPTushonka.Common" HintPath="$(Spt5GameDir)/BepInEx/plugins/sptushonka/SPTushonka.Common.dll" Private="false" />
+    <SainAssembly Include="SAIN;SAIN.Preset.Shared" />
+    <Reference Include="@(SainAssembly)" HintPath="$(Spt5GameDir)/BepInEx/plugins/SAIN/%(Identity).dll" Private="false" />
+  </ItemGroup>
+</Project>
