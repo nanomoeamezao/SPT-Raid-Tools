@@ -37,6 +37,10 @@ public sealed partial class Observer
         public int SoundCallbacks { get; set; }
         public int SainSounds { get; set; }
         public int Samples { get; set; }
+        public string? Personality { get; set; }
+        public int PersonalitySamples { get; set; }
+        public int PersonalityChanges { get; set; }
+        public int PersonalityMismatches { get; set; }
         public int Mismatches { get; set; }
         public int ManagedFirearms { get; set; }
         public int NativeFirearms { get; set; }
@@ -51,8 +55,13 @@ public sealed partial class Observer
         public HashSet<string> Layers { get; } = [];
     }
 
+    partial void StartMixer();
+    static partial void SampleMixer(BotOwner bot, Stats stats);
+    partial void EndMixer(ref object? report);
+
     partial void StartSain(Harmony harmony)
     {
+        StartMixer();
         StartVision(harmony);
         harmony.Patch(AccessTools.Method(typeof(SAIN.Classes.PlayerTransformClass), "ManualUpdate"),
             postfix: new HarmonyMethod(typeof(Observer), nameof(TransformUpdated)));
@@ -140,6 +149,18 @@ public sealed partial class Observer
         SampleVision(bot, stats);
         var attached = bot.gameObject.GetComponents<BotComponent>();
         var registered = BotSpawnController.Instance?.GetSAIN(bot);
+        SampleMixer(bot, stats);
+        if (registered?.Info is { } info)
+        {
+            stats.PersonalitySamples++;
+            var current = info.Personality.ToString();
+            if (stats.Personality != null && stats.Personality != current) stats.PersonalityChanges++;
+            stats.Personality = current;
+            var preset = SAINPlugin.LoadedPreset.PersonalityManager.PersonalityDictionary;
+            if (!preset.TryGetValue(info.Personality, out var settings) || settings == null ||
+                !ReferenceEquals(info.PersonalitySettingsClass, settings))
+                stats.PersonalityMismatches++;
+        }
         var player = bot.GetPlayer;
         var hands = player?.HandsController;
         if (hands is Player.FirearmController) stats.ManagedFirearms++;
@@ -163,7 +184,10 @@ public sealed partial class Observer
     partial void EndSain(ref bool written)
     {
         var spawn = BotSpawnController.Instance;
+        object? mixer = null;
+        EndMixer(ref mixer);
         var result = new {
+            mixer,
             world, frame = Time.frameCount, preset = SAINPlugin.LoadedPreset?.Info?.Name,
             vanillaScavs = SAINPlugin.LoadedPreset?.GlobalSettings.General.VanillaBots.VanillaScavs,
             unassignedErrors,

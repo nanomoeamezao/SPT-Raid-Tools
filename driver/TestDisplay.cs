@@ -64,7 +64,10 @@ internal sealed class TestDisplay(bool low, Guid target)
     internal bool WindowReady(Action<string> record)
     {
         if (!low || (Screen.fullScreenMode == FullScreenMode.Windowed && Screen.width == 800 && Screen.height == 600))
+        {
+            requestedSize = false;
             return true;
+        }
         if (!requestedSize)
         {
             requestedSize = true;

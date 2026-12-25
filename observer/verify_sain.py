@@ -50,7 +50,7 @@ def check_magazine(result):
     return f"World {world}: gifter received the EFT magazine animation event"
 
 
-def check(capture, probe, hearing=False, magazine=False):
+def check(capture, probe, hearing=False, magazine=False, personalities=False):
     verify(capture)
     active = {1: {}, 2: {}}
     ends = {}
@@ -82,6 +82,16 @@ def check(capture, probe, hearing=False, magazine=False):
             if (bot["Samples"] < 2 or bot["Mismatches"] or bot["Adds"] != expected or
                     bot["Disposals"] != expected or (ticks < 2 if expected else ticks != 0)):
                 raise ValueError(f"world {world} bot lifecycle failed: {bot}")
+            if personalities:
+                choice = bot.get("Personality")
+                valid = isinstance(choice, str) and choice not in ("", "None")
+                if bot["Excluded"]:
+                    valid = "Personality" in bot and choice is None
+                if (not valid or bot.get("PersonalitySamples") != expected * bot["Samples"] or
+                        bot.get("PersonalityChanges") != 0 or bot.get("PersonalityMismatches") != 0):
+                    raise ValueError(f"world {world} bot {bot['Id']} has missing or inconsistent personality evidence")
+        if personalities:
+            reports.append(f"World {world}: {len(enabled)} stable SAIN personalities with current preset settings")
         retained = {k: result[k] for k in ("dictionary", "activeSet", "groups") if result[k] != 0}
         if not result["worldReleased"] or retained:
             raise ValueError(f"world {world} teardown incomplete: {retained}")
@@ -126,10 +136,11 @@ if __name__ == "__main__":
     parser.add_argument("capture", type=Path)
     parser.add_argument("--hearing", action="store_true")
     parser.add_argument("--magazine", action="store_true")
+    parser.add_argument("--personalities", action="store_true", help="Require stable choices and matching preset settings")
     args = parser.parse_args()
     path = args.capture
     try:
         print(*check(path.read_bytes().splitlines(), path.with_suffix(".sain").read_bytes().splitlines(),
-                     hearing=args.hearing, magazine=args.magazine), sep="\n")
+                     hearing=args.hearing, magazine=args.magazine, personalities=args.personalities), sep="\n")
     except (OSError, ValueError, KeyError, TypeError) as error:
         sys.exit(f"INCOMPLETE - {error}")

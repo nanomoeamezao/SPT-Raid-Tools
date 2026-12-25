@@ -53,6 +53,27 @@ def mixed_capture():
 
 
 class RaidTests(unittest.TestCase):
+    def test_personality_check_requires_stable_bots_and_current_settings(self):
+        events, records = mixed_capture()
+        check(events, map(json.dumps, records))
+        with self.assertRaisesRegex(ValueError, "personality"):
+            check(events, map(json.dumps, records), personalities=True)
+        for record in records:
+            for bot in record["bots"]:
+                bot.update(Personality=None if bot["Excluded"] else "Rat",
+                           PersonalitySamples=0 if bot["Excluded"] else 4,
+                           PersonalityChanges=0, PersonalityMismatches=0)
+        check(events, map(json.dumps, records), personalities=True)
+        for index, key, value in ((1, "Personality", None), (1, "PersonalitySamples", 3),
+                                  (1, "PersonalityChanges", 1), (2, "PersonalityMismatches", 1),
+                                  (0, "Personality", "Chad"), (0, "PersonalitySamples", 1)):
+            bot = records[1]["bots"][index]
+            old = bot[key]
+            bot[key] = value
+            with self.subTest(field=key), self.assertRaisesRegex(ValueError, "personality"):
+                check(events, map(json.dumps, records), personalities=True)
+            bot[key] = old
+
     def test_removed_bot_callbacks_still_fail_isolation(self):
         lines, probe = mixed_capture()
         bot = probe[0]["bots"][1]
