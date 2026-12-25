@@ -12,7 +12,12 @@ from pathlib import Path
 from uuid import UUID
 
 
-server = "127.0.0.1:6969"
+def endpoint(port):
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Invalid local server port")
+    return f"127.0.0.1:{port}"
+
+
 manifest = Path(__file__).parent / "bin/Release/net10.0/install.sha256"
 files = (
     "EscapeFromTarkov.exe",
@@ -30,8 +35,9 @@ def desktop_ready(target=None):
             and (target is None or ids[16:32] == target.bytes_le))
 
 
-def request(connection, route):
-    connection.request("PUT", "/launcher/v2/" + route, zlib.compress(b'{"username":"SPTRaidTest"}'))
+def request(connection, route, profile_name):
+    body = json.dumps({"username": profile_name}).encode()
+    connection.request("PUT", "/launcher/v2/" + route, zlib.compress(body))
     response = connection.getresponse()
     data = response.read()
     if response.status != 200:
@@ -41,41 +47,49 @@ def request(connection, route):
     return json.loads(data)["Response"]
 
 
-def validate(profile, saved):
+def validate(profile, saved, profile_name="SPTRaidTest"):
     profile_id = profile["profileId"]
     info = saved["info"]
-    if (profile["username"] != "SPTRaidTest" or profile["nickname"] != "SPTRaidTest"
+    if (profile_name not in ("SPTRaidTest", "SAINTest")
+            or profile["username"] != profile_name or profile["nickname"] != profile_name
             or profile.get("invalidOrUnloadableProfile", False) is not False
             or profile["wipe"] is not False or info["wipe"] is not False
-            or info["username"] != "SPTRaidTest" or info["id"] != profile_id
-            or saved["characters"]["pmc"]["Info"]["Nickname"] != "SPTRaidTest"
+            or info["username"] != profile_name or info["id"] != profile_id
+            or saved["characters"]["pmc"]["Info"]["Nickname"] != profile_name
             or saved["characters"]["pmc"]["_id"] != profile_id):
-        raise ValueError("Expected the intact local SPTRaidTest copy without a wipe")
+        raise ValueError("Expected the intact local test copy without a wipe")
 
 
-def prepare(game):
+def prepare(game, *, port=6969, profile_name="SPTRaidTest", hashes=None):
+    server = endpoint(port)
+    if profile_name not in ("SPTRaidTest", "SAINTest"):
+        raise ValueError("Expected a disposable test profile")
     user = game / "SPT_Runtime/user"
-    hashes = manifest.read_text(encoding="ascii").splitlines()
-    for path, digest in zip(files, hashes, strict=True):
+    if hashes is None:
+        hashes = dict(zip(files, manifest.read_text(encoding="ascii").splitlines(), strict=True))
+    if set(hashes) != set(files):
+        raise ValueError("Incomplete installation manifest")
+    for path in files:
         with (game / path).open("rb") as file:
-            if hashlib.file_digest(file, "sha256").hexdigest().upper() != digest:
+            if hashlib.file_digest(file, "sha256").hexdigest().upper() != hashes[path]:
                 raise ValueError(f"Unexpected {path}. Check your install and rebuild the plugins.")
     context = ssl.create_default_context(cafile=str(user / "certs/server.crt"))
     connection = http.client.HTTPSConnection(server, context=context, timeout=10)
     try:
-        if request(connection, "login") is not True:
-            raise ValueError("Local SPTRaidTest login failed")
-        profile = request(connection, "profile")
+        if request(connection, "login", profile_name) is not True:
+            raise ValueError("Local test login failed")
+        profile = request(connection, "profile", profile_name)
     finally:
         connection.close()
     profile_id = profile["profileId"]
     if not re.fullmatch("[0-9a-f]{24}", profile_id):
         raise ValueError("Invalid local profile identifier")
-    validate(profile, json.loads((user / "profiles" / (profile_id + ".json")).read_bytes()))
+    validate(profile, json.loads((user / "profiles" / (profile_id + ".json")).read_bytes()), profile_name)
     return profile_id
 
 
-def start(game, profile_id, background, warp=False, *, display=None):
+def start(game, profile_id, background, warp=False, *, port=6969, display=None):
+    server = endpoint(port)
     target = None
     invisible = False
     if display is not None:

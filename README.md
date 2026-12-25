@@ -8,6 +8,10 @@ Created by **OpenAI Codex** for testing SPT 5 client mods, originally during the
 
 ## Isolated test runners
 
+OpenAI Codex added support for separate loopback ports and launch-time display options for the ORBIT navigation survey. Rebuild Raid Driver before using the updated runner. The starter gives only the child process its display request. The runner waits for the driver to confirm the same options before it requests a raid. The driver also accepts the existing per-process launch file for older runners.
+
+The standard runner still requires `SPTRaidTest` on port 6969. A custom driver can import `driver/start_client.py`, use `prepare(game, port=port, profile_name="SAINTest", hashes=hashes)` and pass the returned token to `start(game, token, background=True, warp=True, port=port, display=options)`. The custom driver must enforce the same disposable profile and map checks in the client. The optional hash dictionary uses all four paths in `files` with expected uppercase SHA-256 digests from the trusted installation. Without it, the starter checks the build manifest. For a software-rendered background launch, pass `True <Desktop 2 GUID> --background-warp` as one string after preparing the isolated low graphics settings and checking the desktop order.
+
 For invisible launches, keep `driver/private_desktop.py` next to `start_client.py`. Use `background=True` with `False <new UUID> --invisible` for normal graphics, or `True <new UUID> --invisible-warp` with `warp=True` and the isolated low settings. Generate a fresh UUID for each process. No virtual desktop lookup is needed.
 
 ## Build and install
@@ -92,6 +96,7 @@ Look under `BepInEx/RaidObserver` in the game folder. Files from one launch shar
 | Command from the repository root | Evidence required |
 | --- | --- |
 | `python -B observer/verify.py PATH.jsonl` | Two distinct worlds on the same supported map, active bots, repeated ticks, disposal and menu returns. |
+| `python -B observer/verify.py PATH.jsonl --raids 1 --map Woods --empty` | One Woods raid with a local player, advancing world ticks, no observed bot at any stage, disposal and menu return. Omit `--empty` to require active bots and advancing controller ticks. |
 | `python -B observer/verify_encounters.py PATH.driver` | Ordered spawn, placement, acquisition, hit and cleanup events for both encounters. |
 | `python -B observer/verify_weapons.py PATH.jsonl` | Matching roster and magazine animation records from the paired `.weapons` or `.sain` file. |
 | `python -B observer/verify_sain.py PATH.jsonl` | Per-bot lifecycles, firearm tracking, hearing isolation and SAIN teardown. Add `--hearing` for the mixed trial or `--magazine` for the gifter animation check. |

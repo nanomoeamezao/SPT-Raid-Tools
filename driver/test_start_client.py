@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -75,6 +76,52 @@ pending.rename(folder / "result")
                     start_client.start(Path.cwd(), "1" * 24, background, warp, display=display)
             visible.assert_not_called()
             launch.assert_not_called()
+
+    def test_isolated_copy_uses_its_port_and_identity_for_login_and_launch(self):
+        test = "SAINTest"
+        identity = "1" * 24
+        profile = dict(username=test, nickname=test, profileId=identity, wipe=False)
+        saved = dict(info=dict(username=test, id=identity, wipe=False),
+                     characters=dict(pmc={"_id": identity, "Info": {"Nickname": test}}))
+        with tempfile.TemporaryDirectory() as root:
+            game = Path(root)
+            profiles = game / "SPT_Runtime/user/profiles"
+            profiles.mkdir(parents=True)
+            (profiles / (identity + ".json")).write_text(json.dumps(saved))
+            hashes = {}
+            for name in start_client.files:
+                path = game / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(name.encode())
+                hashes[name] = hashlib.sha256(name.encode()).hexdigest().upper()
+            with patch("ssl.create_default_context"), patch("http.client.HTTPSConnection") as https:
+                conn = https.return_value
+                response = conn.getresponse.return_value
+                response.status = 200
+                response.read.side_effect = [json.dumps({"Response": r}).encode() for r in (True, profile)]
+                token = start_client.prepare(game, port=17698, profile_name=test, hashes=hashes)
+                self.assertEqual(token, identity)
+                self.assertEqual(https.call_args.args[0], "127.0.0.1:17698")
+                for call in conn.request.call_args_list:
+                    self.assertEqual(json.loads(zlib.decompress(call.args[2])), {"username": test})
+                conn.close.assert_called_once()
+            with self.assertRaises(ValueError):
+                start_client.validate(profile, saved)
+            with patch("http.client.HTTPSConnection") as https:
+                for options in ({"profile_name": "other"}, {"port": "host:80"}, {"port": 0},
+                                {"port": 65536}, {"hashes": {}}):
+                    with self.assertRaises(ValueError):
+                        start_client.prepare(game, **options)
+                https.assert_not_called()
+            display = "True 18953e11-9061-48fe-9d55-0ec7009c80d9 --background-warp"
+            with patch.object(start_client, "desktop_ready", return_value=True), patch("subprocess.Popen") as popen, \
+                    patch.dict(os.environ, {"SPT_RAID_DISPLAY": "stale"}):
+                start_client.start(game, token, True, True, port=17698, display=display)
+                self.assertIn("https://127.0.0.1:17698", popen.call_args.args[0][-1])
+                self.assertEqual(popen.call_args.kwargs["env"]["SPT_RAID_DISPLAY"], display)
+                start_client.start(game, token, False)
+                self.assertNotIn("SPT_RAID_DISPLAY", popen.call_args.kwargs["env"])
+                self.assertEqual(os.environ["SPT_RAID_DISPLAY"], "stale")
 
     def test_only_the_test_copy_without_a_wipe_is_accepted(self):
         test = "SPTRaidTest"

@@ -53,6 +53,32 @@ def mixed_capture():
 
 
 class RaidTests(unittest.TestCase):
+    def test_isolated_scan_requires_correct_map_no_bots_and_world_progress(self):
+        events = [e for e in capture() if e["world"] <= 1 and e["kind"] not in ("bot", "left")]
+        for event in events:
+            if event["kind"] == "map":
+                event["data"]["map"] = "Woods"
+            if event["kind"] == "ticks":
+                event["data"].update(active=0, controllerTicks=0)
+        options = dict(raids=1, map_id="woods", empty=True)
+        self.assertEqual(len(verify(map(json.dumps, events), **options)), 1)
+        for changes in (dict(raids=2), dict(map_id="Shoreline"), dict(empty=False)):
+            with self.assertRaises(ValueError):
+                verify(map(json.dumps, events), **(options | changes))
+        with self.assertRaises(ValueError):
+            verify(map(json.dumps, events[:-1]), **options)
+        with self.assertRaisesRegex(ValueError, "unexpected bot"):
+            verify(map(json.dumps, capture()), raids=2, empty=True)
+        tick = next(e for e in events if e["kind"] == "ticks")
+        for invalid in (False, 0.0, -1, 1):
+            tick["data"]["active"] = invalid
+            with self.assertRaises(ValueError):
+                verify(map(json.dumps, events), **options)
+        tick["data"]["active"] = 0
+        tick["data"]["worldTicks"] = 0
+        with self.assertRaises(ValueError):
+            verify(map(json.dumps, events), **options)
+
     def test_removed_bot_callbacks_still_fail_isolation(self):
         lines, probe = mixed_capture()
         bot = probe[0]["bots"][1]
