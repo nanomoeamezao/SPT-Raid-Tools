@@ -90,6 +90,13 @@ class RaidTests(unittest.TestCase):
                            PersonalitySamples=0 if bot["Excluded"] else 4,
                            PersonalityChanges=0, PersonalityMismatches=0)
         check(events, map(json.dumps, records), personalities=True)
+        single = [line for line in events if json.loads(line)["world"] <= 1]
+        check(single, [json.dumps(records[0])], personalities=True, raids=1, map_id="factory4_day")
+        for options in ({}, {"raids": 1, "map_id": "Woods"}):
+            with self.assertRaises(ValueError):
+                check(single, [json.dumps(records[0])], personalities=True, **options)
+        with self.assertRaises(ValueError):
+            check(single, map(json.dumps, records), personalities=True, raids=1)
         for index, key, value in ((1, "Personality", None), (1, "PersonalitySamples", 3),
                                   (1, "PersonalityChanges", 1), (2, "PersonalityMismatches", 1),
                                   (0, "Personality", "Chad"), (0, "PersonalitySamples", 1)):

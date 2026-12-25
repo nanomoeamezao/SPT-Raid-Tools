@@ -50,9 +50,9 @@ def check_magazine(result):
     return f"World {world}: gifter received the EFT magazine animation event"
 
 
-def check(capture, probe, hearing=False, magazine=False, personalities=False):
-    verify(capture)
-    active = {1: {}, 2: {}}
+def check(capture, probe, hearing=False, magazine=False, personalities=False, *, raids=2, map_id=None):
+    verify(capture, raids=raids, map_id=map_id)
+    active = {world: {} for world in range(1, raids + 1)}
     ends = {}
     for row in map(json.loads, capture):
         data, world = row["data"], row["world"]
@@ -61,8 +61,8 @@ def check(capture, probe, hearing=False, magazine=False, personalities=False):
         if row["kind"] == "world_end":
             ends[world] = row["frame"]
     results = list(map(json.loads, probe))
-    if [r["world"] for r in results] != [1, 2]:
-        raise ValueError("expected two probe reports")
+    if [r["world"] for r in results] != list(active):
+        raise ValueError(f"expected {raids} ordered probe reports")
     reports = []
     for result in results:
         world = result["world"]
@@ -137,10 +137,13 @@ if __name__ == "__main__":
     parser.add_argument("--hearing", action="store_true")
     parser.add_argument("--magazine", action="store_true")
     parser.add_argument("--personalities", action="store_true", help="Require stable choices and matching preset settings")
+    parser.add_argument("--raids", type=int, default=2)
+    parser.add_argument("--map", help="Require this location ID instead of Factory or Interchange.")
     args = parser.parse_args()
     path = args.capture
     try:
         print(*check(path.read_bytes().splitlines(), path.with_suffix(".sain").read_bytes().splitlines(),
-                     hearing=args.hearing, magazine=args.magazine, personalities=args.personalities), sep="\n")
+                     hearing=args.hearing, magazine=args.magazine, personalities=args.personalities,
+                     raids=args.raids, map_id=args.map), sep="\n")
     except (OSError, ValueError, KeyError, TypeError) as error:
         sys.exit(f"INCOMPLETE - {error}")

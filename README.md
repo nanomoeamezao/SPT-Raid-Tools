@@ -91,6 +91,8 @@ Encounters and long runs set the test PMC's damage coefficient to zero in the lo
 
 ## Check bot personalities
 
+For a single populated navigation raid, use `python -B observer/verify_sain.py PATH.jsonl --personalities --raids 1 --map Woods` with the matching location ID. This requires a paired `.sain` file from the SAIN or Mixer build. The standard runner still checks two raids.
+
 The SAIN observer samples each active bot's assigned personality and checks its settings against the current preset. It reads the live bot without asking SAIN to roll again. Run `python -B observer/verify_sain.py PATH.jsonl --personalities` to require complete coverage, stable choices and matching settings in both raids. Leave this option off for trials that deliberately change personalities.
 
 For the [SAIN Personality Mixer port](https://github.com/nanomoeamezao/SAIN-Personality-Mixer/tree/spt5), build with `./build.ps1 -GameDir $game -MixerProbe`. This includes the SAIN probe and makes Mixer a required plugin for this observer build only. Enable **Log assignments** in Mixer. The probe joins assignment messages to bot records in memory. The `.sain` reports use anonymous bot numbers and include the active Mixer settings, patch status, unmatched roll count and each bot's logged choice. Keep the original BepInEx logs private. The Mixer repository contains the verifier for disabled, forced and default trials.
