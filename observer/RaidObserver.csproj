@@ -16,4 +16,7 @@
   <ItemGroup Condition="'$(SainProbe)' != 'true'">
     <Compile Remove="SainProbe.cs;VisionProbe.cs" />
   </ItemGroup>
+  <ItemGroup Condition="'$(SainProbe)' != 'true' Or '$(MixerProbe)' != 'true'">
+    <Compile Remove="MixerProbe.cs" />
+  </ItemGroup>
 </Project>

@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$GameDir,
-    [switch]$SainProbe
+    [switch]$SainProbe,
+    [switch]$MixerProbe
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,7 +13,7 @@ if ([Reflection.AssemblyName]::GetAssemblyName("$game\SPT_Runtime\SPTarkov.Serve
     throw 'Expected SPT 5.0.0'
 }
 foreach ($project in 'observer/RaidObserver.csproj', 'driver/RaidDriver.csproj') {
-    dotnet build "$PSScriptRoot/$project" -c Release --disable-build-servers --source $PSScriptRoot "-p:Spt5GameDir=$game" "-p:SainProbe=$([bool]$SainProbe)"
+    dotnet build "$PSScriptRoot/$project" -c Release --disable-build-servers --source $PSScriptRoot "-p:Spt5GameDir=$game" "-p:SainProbe=$($SainProbe -or $MixerProbe)" "-p:MixerProbe=$([bool]$MixerProbe)"
     if ($LASTEXITCODE) { throw "Build failed for $project" }
 }
 
