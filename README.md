@@ -6,6 +6,10 @@ Created by **OpenAI Codex** for testing SPT 5 client mods, originally during the
 
 > **Use a disposable solo installation and profile.** The driver skips insurance, leaves both raids early and skips treatment. Expect penalties, lost gear and low health. Use the observer alone for manual play tests. Remove both plugins before ordinary play.
 
+## Isolated test runners
+
+For invisible launches, keep `driver/private_desktop.py` next to `start_client.py`. Use `background=True` with `False <new UUID> --invisible` for normal graphics, or `True <new UUID> --invisible-warp` with `warp=True` and the isolated low settings. Generate a fresh UUID for each process. No virtual desktop lookup is needed.
+
 ## Build and install
 
 Use PowerShell 7, .NET SDK 10 and Python 3.11 or newer. Prepare SPT with its launcher and run the game once to generate the BepInEx interop assemblies. Close the game. Keep this repository outside the game folder.
@@ -45,7 +49,25 @@ The starter follows the SPT launcher's [session requests](https://github.com/SP-
 
 The driver accepts one request per launch. It checks solo PvE, the test PMC and SPT's local matching patches. It waits for active bots and advancing tick counters, leaves the raid, checks disposal and repeats after the menu returns. A normal batch requires ten complete samples per raid. `-CloseClient` requests shutdown after the second menu return.
 
-To use a fresh, already open test client at character selection or the menu, run `.\driver\run.ps1 -GameDir $game`. To stop further actions from another shell, run `.\driver\run.ps1 -GameDir $game -Cancel` with the same game path. Cancellation leaves the game at its current stage. Actions already sent cannot be undone.
+To use a fresh, already open test client at character selection or the menu, run `.\driver\run.ps1 -GameDir $game`. To stop further actions from another shell, run `.\driver\run.ps1 -GameDir $game -Cancel` with the same game path. Cancellation leaves a visible client at its current stage and closes an invisible client. Actions already sent cannot be undone.
+
+## Run without taking focus
+
+Rebuild and install Raid Driver first. `-Invisible` starts EFT on a separate Windows desktop from process creation. The driver checks the desktop name and confirms it receives no user input before accepting the run. Look for `desktop=invisible input=False` in the `.driver` trace.
+
+```powershell
+.\driver\run.ps1 -GameDir $game -StartClient -CloseClient -Invisible -LowGraphics -Warp
+```
+
+Invisible mode requires `-StartClient -CloseClient`. If the run fails, the runner gives its own client time to exit, then stops it if necessary. It never retries visibly.
+
+**Desktop 2 fallback.** If the game or renderer cannot run on the private desktop, retry with `-Desktop2` in place of `-Invisible`. The runner waits for Desktop 1 to be active. The driver then moves the game to an existing second virtual desktop. EFT can briefly take focus during startup.
+
+```powershell
+.\driver\run.ps1 -GameDir $game -StartClient -CloseClient -Desktop2 -LowGraphics -Warp
+```
+
+Omit `-Warp` for hardware rendering. `-LowGraphics` uses a copied settings folder and an 800×600 window. `-Warp` uses software rendering and draws once every 60 updates. It requires `-LowGraphics -CloseClient` and either `-Invisible` or `-Desktop2`. `-KeepAwake` temporarily requests system availability for a bounded run.
 
 ## Trials
 
@@ -62,8 +84,6 @@ Add options to `.\driver\run.ps1 -GameDir $game -StartClient -CloseClient`. Dayt
 | `-Factory -EditorVerify KEY` | On a fresh SAIN launch, checks the saved preset, verifies ownership and deletes that trial preset. Use the 32-character key from the first phase. |
 
 Encounters and long runs set the test PMC's damage coefficient to zero in the local raid. The bots remain vulnerable. Interrupted editor trials can leave a temporary server preset. Missing stimuli, unverified spawns and incomplete combat leave a trial inconclusive.
-
-For lower rendering load, add `-LowGraphics` to use a copied settings folder and an 800×600 window. `-Desktop2` waits for the first virtual desktop to be active and moves the game's windows to an existing second desktop. EFT can briefly take focus. `-Warp` requires both options and a bounded launch with `-CloseClient`. It uses software rendering and draws once every 60 updates. `-KeepAwake` temporarily requests system availability for a bounded run.
 
 ## Inspect the results
 

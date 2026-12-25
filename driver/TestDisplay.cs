@@ -10,8 +10,9 @@ using UnityEngine;
 
 namespace RaidDriver;
 
-internal sealed class TestDisplay(bool low, Guid target)
+internal sealed class TestDisplay(bool low, Guid target, bool invisible)
 {
+    internal bool Invisible { get; } = invisible;
     private bool requestedSize;
 
     [ComImport, Guid("A5CD92FF-29BE-454C-8D04-D82879FB3F1B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -28,20 +29,33 @@ internal sealed class TestDisplay(bool low, Guid target)
     [DllImport("user32.dll")] private static extern bool ShowWindow(nint window, int command);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(nint window, StringBuilder name, int length);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern nint GetThreadDesktop(uint threadId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetUserObjectInformation(nint handle, int index, StringBuilder value, int bytes, out int needed);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetUserObjectInformation(nint handle, int index, out int value, int bytes, out int needed);
 
     internal static TestDisplay? Attach(string directory, Action<string> record)
     {
         string path = Path.Combine(directory, $"{Environment.ProcessId}.launch");
-        if (!File.Exists(path)) return null;
-        var marker = new FileInfo(path);
-        if (marker.Length > 80 || marker.LastWriteTimeUtc < System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime())
+        var options = Environment.GetEnvironmentVariable("SPT_RAID_DISPLAY");
+        if (options == null)
+        {
+            if (!File.Exists(path)) return null;
+            var marker = new FileInfo(path);
+            if (marker.Length > 80 || marker.LastWriteTimeUtc < System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime())
+                throw new InvalidDataException();
+            options = File.ReadAllText(path);
+            File.Delete(path);
+        }
+        var parts = options.Split(' ');
+        if (parts.Length != 3 || parts[2] is not ("--background-warp" or "--background" or "--start" or "--invisible" or "--invisible-warp"))
             throw new InvalidDataException();
-        var parts = File.ReadAllText(path).Split(' ');
         var renderer = SystemInfo.graphicsDeviceName;
         record($"renderer {renderer}");
         var reduced = bool.Parse(parts[0]);
-        var test = new TestDisplay(reduced, Guid.Parse(parts[1]));
-        File.Delete(path);
+        var test = new TestDisplay(reduced, Guid.Parse(parts[1]), parts[2] is "--invisible" or "--invisible-warp");
         if (reduced)
         {
             string folder = Path.Combine(directory, "LowSettings");
@@ -51,13 +65,14 @@ internal sealed class TestDisplay(bool low, Guid target)
         }
         Application.runInBackground = true;
         if (OperatingSystem.IsWindows()) test.Place(record);
-        if (parts.Length == 3 && parts[2] == "--background-warp")
+        if (parts[2] is "--background-warp" or "--invisible-warp")
         {
             if (renderer != "Microsoft Basic Render Driver")
                 throw new InvalidOperationException("WARP renderer unavailable");
             UnityEngine.Rendering.OnDemandRendering.renderFrameInterval = 60;
             record($"render interval={UnityEngine.Rendering.OnDemandRendering.renderFrameInterval}");
         }
+        record($"display-accepted {options}");
         return test;
     }
 
@@ -77,6 +92,19 @@ internal sealed class TestDisplay(bool low, Guid target)
     [SupportedOSPlatform("windows")]
     private void Place(Action<string> record)
     {
+        if (Invisible)
+        {
+            const int objectName = 2, receivesInput = 6;
+            var desktop = GetThreadDesktop(GetCurrentThreadId());
+            var name = new StringBuilder(64);
+            if (desktop == 0 || target == Guid.Empty ||
+                !GetUserObjectInformation(desktop, objectName, name, name.Capacity * sizeof(char), out _) ||
+                name.ToString() != $"RaidTools-{target:N}" ||
+                !GetUserObjectInformation(desktop, receivesInput, out int active, sizeof(int), out _) || active != 0)
+                throw new InvalidOperationException("Expected the private non-input desktop");
+            record("desktop=invisible input=False");
+            return;
+        }
         if (target == Guid.Empty) return;
         var type = Type.GetTypeFromCLSID(new Guid("AA509086-5CA9-4C25-8F95-589D3C07B48A"), true)!;
         var manager = (IDesktopManager)Activator.CreateInstance(type)!;

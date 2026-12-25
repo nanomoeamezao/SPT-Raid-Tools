@@ -1,15 +1,20 @@
 param([Parameter(Mandatory)][string]$GameDir,
-      [switch]$StartClient, [switch]$Cancel, [switch]$LowGraphics, [switch]$Desktop2, [switch]$CloseClient,
+      [switch]$StartClient, [switch]$Cancel, [switch]$LowGraphics, [switch]$Invisible, [switch]$Desktop2, [switch]$CloseClient,
       [switch]$HearingTrial, [switch]$KeepAwake, [switch]$Factory, [switch]$Encounters, [switch]$LongRun, [switch]$Warp,
       [switch]$ScavPair, [switch]$EditorTrial, [ValidatePattern('^[0-9a-f]{32}$')][string]$EditorVerify)
 
 $ErrorActionPreference = 'Stop'
-$marker = $null
+$launchOptions = @()
+$driverReady = $false
 $game = (Get-Item -LiteralPath (Join-Path $GameDir 'EscapeFromTarkov.exe')).DirectoryName
 $work = "$game\BepInEx\RaidObserver"
-if (($Desktop2 -or $LowGraphics) -and !$StartClient) { throw 'Display options require -StartClient.' }
+if ($Invisible -and $Desktop2) { throw 'Choose either -Invisible or -Desktop2.' }
+if (($Invisible -or $Desktop2 -or $LowGraphics) -and !$StartClient) { throw 'Display options require -StartClient.' }
+if ($Invisible -and !$CloseClient) { throw 'Invisible runs require -CloseClient.' }
 if ($CloseClient -and !$StartClient) { throw 'Only a client started by this run can be closed.' }
-if ($Warp -and (!$Desktop2 -or !$LowGraphics -or !$CloseClient)) { throw 'Use a bounded background test.' }
+if ($Warp -and ((!$Desktop2 -and !$Invisible) -or !$LowGraphics -or !$CloseClient)) {
+    throw 'WARP requires -LowGraphics, -CloseClient and either -Invisible or -Desktop2.'
+}
 if ($HearingTrial -and !$CloseClient) { throw 'Hearing trials require a fresh client with -CloseClient.' }
 if ($Factory -and !$CloseClient) { throw 'Factory requires -CloseClient.' }
 if ($HearingTrial -and ($EditorTrial -or $EditorVerify -or $Encounters)) { throw 'Run hearing trials separately.' }
@@ -48,7 +53,7 @@ if ($StartClient) {
         throw 'StartClient requires EFT to be closed and no cancellation.'
     }
     New-Item -ItemType Directory -Path $work -Force | Out-Null
-    $desktop = [guid]::Empty
+    $desktop = if ($Invisible) { [guid]::NewGuid() } else { [guid]::Empty }
     if ($Desktop2) {
         $ids = (Get-ItemProperty -LiteralPath 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops').VirtualDesktopIDs
         if ($ids.Length -lt 32) { throw 'Desktop 2 is unavailable.' }
@@ -81,7 +86,8 @@ if ($StartClient) {
         foreach ($key in $minimum.Keys) { $gfx[$key] = $minimum[$key] }
         $gfx | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $graphicsFile -Encoding utf8NoBOM
     }
-    $mode = if ($Warp) { '--background-warp' } elseif ($Desktop2) { '--background' } else { '--start' }
+    $mode = if ($Invisible) { '--invisible' } elseif ($Desktop2) { '--background' } else { '--start' }
+    if ($Warp) { $mode += '-warp' }
     if ($Desktop2) {
         $deadline = (Get-Date).AddMinutes(5)
         do {
@@ -95,97 +101,111 @@ if ($StartClient) {
         } while ($true)
     }
     if (Get-Process -Name EscapeFromTarkov -ErrorAction SilentlyContinue) { throw 'EFT is already running.' }
-    $clientId = & python -B "$PSScriptRoot\start_client.py" $mode $game
+    if ($Invisible -or $Desktop2 -or $LowGraphics) { $launchOptions = @("$([bool]$LowGraphics) $desktop $mode") }
+    $launchTime = Get-Date
+    $clientId = & python -B "$PSScriptRoot\start_client.py" $mode $game @launchOptions
     if ($LASTEXITCODE -or $clientId -notmatch '^[0-9]+$') { throw 'Direct SPT launch failed.' }
-    $deadline = (Get-Date).AddSeconds(90)
-    do {
-        $started = Get-Process -Id $clientId -ErrorAction SilentlyContinue
-        if (!$started) {
-            if ($marker -and (Test-Path -LiteralPath $marker)) { Remove-Item -LiteralPath $marker }
-            throw 'Test client exited before the driver loaded.'
-        }
-        if ($started -and !$marker -and ($Desktop2 -or $LowGraphics)) {
-            if ($started.Path -ne "$game\EscapeFromTarkov.exe") { throw 'Unexpected client path.' }
-            $marker = Join-Path $work "$($started.Id).launch"
-            [IO.File]::WriteAllText($marker, "$([bool]$LowGraphics) $desktop $mode")
-        }
-        $startup = Get-ChildItem -LiteralPath $work -Filter "*-$($started.Id).driver" |
-            Where-Object LastWriteTime -ge $started.StartTime | Sort-Object Name | Select-Object -Last 1
-        if ($startup) {
-            $state = Get-Content -LiteralPath $startup.FullName -Tail 1
-            if ($state -match ' Done ') { throw "Driver stopped at startup. $state" }
-            if ($state -match ' Idle idle$') { break }
-        }
-        Start-Sleep -Milliseconds 500
-    } while ((Get-Date) -lt $deadline)
+    $started = Get-Process -Id $clientId -ErrorAction Stop
+    [void]$started.Handle
+    if ($started.Path -ne "$game\EscapeFromTarkov.exe" -or $started.StartTime -lt $launchTime) { throw 'Unexpected client process.' }
 }
-$client = @(Get-Process -Name EscapeFromTarkov -ErrorAction SilentlyContinue)
-if ($client.Count -ne 1 -or $client[0].Path -ne "$game\EscapeFromTarkov.exe" -or
-    ($StartClient -and $client[0].Id -ne $clientId)) {
-    throw 'Expected one running local SPT client.'
-}
-$trace = Get-ChildItem -LiteralPath $work -Filter "*-$($client[0].Id).driver" |
-    Where-Object LastWriteTime -ge $client[0].StartTime | Sort-Object Name | Select-Object -Last 1
-if (!$trace) { throw 'No Raid Driver trace for this client launch yet.' }
-if ($marker -and (Test-Path -LiteralPath $marker)) { throw 'Driver did not accept the requested launch options.' }
-$request = [IO.Path]::ChangeExtension($trace.FullName, '.request')
-if ($Cancel) {
-    Remove-Item -LiteralPath $request -ErrorAction Stop
-    return
-}
-if ((Get-Content -LiteralPath $trace.FullName -Tail 1) -notmatch ' Idle idle$') {
-    throw 'This client already ran a batch.'
-}
-$capture = [IO.Path]::ChangeExtension($trace.FullName, '.jsonl')
-if (Select-String -LiteralPath $capture -Pattern '"kind":"(world|error|hook_error)"' -Quiet) {
-    throw 'A prior world or observer fault was recorded. Start with a fresh client.'
-}
-$payload = '{"profile":"SPTRaidTest","map":"Interchange","raids":2}'
-if ($CloseClient) { $payload = '{"profile":"SPTRaidTest","map":"Interchange","raids":2,"close":true}' }
-if ($HearingTrial) { $payload = '{"profile":"SPTRaidTest","map":"Interchange","raids":2,"close":true,"hearing":true}' }
-if ($Factory) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true}' }
-if ($Factory -and $HearingTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"hearing":true}' }
-if ($Encounters) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"encounters":true}' }
-if ($ScavPair) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"scavPair":true}' }
-if ($LongRun) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"long":true}' }
-if ($EditorTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"editor":true}' }
-if ($EditorVerify) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"editorVerify":"' + $EditorVerify + '"}' }
-$temp = "$request.$([guid]::NewGuid().ToString('N')).tmp"
-[IO.File]::WriteAllText($temp, $payload)
 try {
-    [IO.File]::Move($temp, $request)
-} finally {
-    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }
-}
-Write-Output "Requested two $(($payload | ConvertFrom-Json).map) raids. Progress in $($trace.FullName)"
-$deadline = (Get-Date).AddMinutes(20)
-$last = ''
-do {
-    $current = Get-Content -LiteralPath $trace.FullName -Tail 1
-    if ($current -and $current -ne $last) {
-        Write-Output $current
-        $last = $current
+    if ($StartClient) {
+        $deadline = (Get-Date).AddSeconds(90)
+        do {
+            if ($started.HasExited) { throw 'Test client exited before the driver loaded.' }
+            $startup = Get-ChildItem -LiteralPath $work -Filter "*-$($started.Id).driver" |
+                Where-Object LastWriteTime -ge $started.StartTime | Sort-Object Name | Select-Object -Last 1
+            if ($startup) {
+                $state = Get-Content -LiteralPath $startup.FullName -Tail 1
+                if ($state -match ' Done ') { throw "Driver stopped at startup. $state" }
+                if ($state -match ' Idle idle$') {
+                    if ($launchOptions.Count -and !(Select-String -LiteralPath $startup.FullName -SimpleMatch "display-accepted $($launchOptions[0])" -Quiet)) {
+                        throw 'Driver did not accept the requested launch options.'
+                    }
+                    break
+                }
+            }
+            if ((Get-Date) -ge $deadline) { throw 'Raid Driver startup timed out.' }
+            Start-Sleep -Milliseconds 500
+        } while ($true)
+        $driverReady = $true
     }
-    if ($current -match ' Done complete$') {
-        if ($CloseClient -and !$client[0].WaitForExit(30000)) { throw 'Client still running after menu exit request.' }
-        & python -B "$PSScriptRoot\..\observer\verify.py" $capture
-        if ($LASTEXITCODE) { throw 'Observer rejected the capture.' }
-        if ($Encounters) {
-            & python -B "$PSScriptRoot\..\observer\verify_encounters.py" $trace.FullName
-            if ($LASTEXITCODE) { throw 'Encounter evidence incomplete.' }
-        }
-        $probe = [IO.Path]::ChangeExtension($capture, '.sain')
-        if ($HearingTrial -and !(Test-Path -LiteralPath $probe)) { throw 'Missing SAIN hearing evidence.' }
-        if (Test-Path -LiteralPath $probe) {
-            $options = @()
-            if ($HearingTrial) { $options += '--hearing' }
-            & python -B "$PSScriptRoot\..\observer\verify_sain.py" $capture @options
-            if ($LASTEXITCODE) { throw 'SAIN probe rejected the capture.' }
-        }
+    $client = @(Get-Process -Name EscapeFromTarkov -ErrorAction SilentlyContinue)
+    if ($client.Count -ne 1 -or $client[0].Path -ne "$game\EscapeFromTarkov.exe" -or
+        ($StartClient -and $client[0].Id -ne $clientId)) {
+        throw 'Expected one running local SPT client.'
+    }
+    $trace = Get-ChildItem -LiteralPath $work -Filter "*-$($client[0].Id).driver" |
+        Where-Object LastWriteTime -ge $client[0].StartTime | Sort-Object Name | Select-Object -Last 1
+    if (!$trace) { throw 'No Raid Driver trace for this client launch yet.' }
+    $request = [IO.Path]::ChangeExtension($trace.FullName, '.request')
+    if ($Cancel) {
+        Remove-Item -LiteralPath $request -ErrorAction Stop
         return
     }
-    if ($current -match ' Done ' -or $client[0].HasExited) { throw 'Batch stopped before both raids completed.' }
-    Start-Sleep -Seconds 1
-} while ((Get-Date) -lt $deadline)
-Remove-Item -LiteralPath $request -ErrorAction SilentlyContinue
-throw 'Batch timed out. Check the last observed client state.'
+    if ((Get-Content -LiteralPath $trace.FullName -Tail 1) -notmatch ' Idle idle$') {
+        throw 'This client already ran a batch.'
+    }
+    $capture = [IO.Path]::ChangeExtension($trace.FullName, '.jsonl')
+    if (Select-String -LiteralPath $capture -Pattern '"kind":"(world|error|hook_error)"' -Quiet) {
+        throw 'A prior world or observer fault was recorded. Start with a fresh client.'
+    }
+    $payload = '{"profile":"SPTRaidTest","map":"Interchange","raids":2}'
+    if ($CloseClient) { $payload = '{"profile":"SPTRaidTest","map":"Interchange","raids":2,"close":true}' }
+    if ($HearingTrial) { $payload = '{"profile":"SPTRaidTest","map":"Interchange","raids":2,"close":true,"hearing":true}' }
+    if ($Factory) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true}' }
+    if ($Factory -and $HearingTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"hearing":true}' }
+    if ($Encounters) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"encounters":true}' }
+    if ($ScavPair) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"scavPair":true}' }
+    if ($LongRun) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"long":true}' }
+    if ($EditorTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"editor":true}' }
+    if ($EditorVerify) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"editorVerify":"' + $EditorVerify + '"}' }
+    $temp = "$request.$([guid]::NewGuid().ToString('N')).tmp"
+    [IO.File]::WriteAllText($temp, $payload)
+    try {
+        [IO.File]::Move($temp, $request)
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }
+    }
+    Write-Output "Requested two $(($payload | ConvertFrom-Json).map) raids. Progress in $($trace.FullName)"
+    $deadline = (Get-Date).AddMinutes(20)
+    $last = ''
+    do {
+        $current = Get-Content -LiteralPath $trace.FullName -Tail 1
+        if ($current -and $current -ne $last) {
+            Write-Output $current
+            $last = $current
+        }
+        if ($current -match ' Done complete$') {
+            if ($CloseClient -and !$client[0].WaitForExit(30000)) { throw 'Client still running after menu exit request.' }
+            & python -B "$PSScriptRoot\..\observer\verify.py" $capture
+            if ($LASTEXITCODE) { throw 'Observer rejected the capture.' }
+            if ($Encounters) {
+                & python -B "$PSScriptRoot\..\observer\verify_encounters.py" $trace.FullName
+                if ($LASTEXITCODE) { throw 'Encounter evidence incomplete.' }
+            }
+            $probe = [IO.Path]::ChangeExtension($capture, '.sain')
+            if ($HearingTrial -and !(Test-Path -LiteralPath $probe)) { throw 'Missing SAIN hearing evidence.' }
+            if (Test-Path -LiteralPath $probe) {
+                $options = @()
+                if ($HearingTrial) { $options += '--hearing' }
+                & python -B "$PSScriptRoot\..\observer\verify_sain.py" $capture @options
+                if ($LASTEXITCODE) { throw 'SAIN probe rejected the capture.' }
+            }
+            return
+        }
+        if ($current -match ' Done ' -or $client[0].HasExited) { throw 'Batch stopped before both raids completed.' }
+        Start-Sleep -Seconds 1
+    } while ((Get-Date) -lt $deadline)
+    Remove-Item -LiteralPath $request -ErrorAction SilentlyContinue
+    throw 'Batch timed out. Check the last observed client state.'
+} finally {
+    if ($CloseClient -and ($Invisible -or !$driverReady) -and !$started.HasExited) {
+        if (!$Invisible -or !$started.WaitForExit(10000)) {
+            Write-Warning "Closing unresponsive test client $clientId."
+            $started.Kill()
+            if (!$started.WaitForExit(30000)) { throw 'Test client did not exit.' }
+        }
+    }
+}

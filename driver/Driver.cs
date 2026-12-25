@@ -119,6 +119,7 @@ public sealed partial class Driver : BasePlugin
         phase = Phase.Done;
         reader?.Dispose();
         Record(reason);
+        if (display?.Invisible == true || (reason == "complete" && closeClient)) Application.Quit();
     }
 
     internal void Update()
@@ -273,7 +274,6 @@ public sealed partial class Driver : BasePlugin
                     if (Singleton<GameWorld>.Instance != null) { Finish("unexpected-world"); return; }
                     if (closeClient) Record("quit-from-menu");
                     Finish("complete");
-                    if (closeClient) Application.Quit();
                     return;
                 }
                 phase = Phase.Entry;

@@ -9,6 +9,7 @@ import sys
 import winreg
 import zlib
 from pathlib import Path
+from uuid import UUID
 
 
 server = "127.0.0.1:6969"
@@ -21,11 +22,12 @@ files = (
 )
 
 
-def desktop_ready():
+def desktop_ready(target=None):
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops") as key:
         ids = winreg.QueryValueEx(key, "VirtualDesktopIDs")[0]
         current = winreg.QueryValueEx(key, "CurrentVirtualDesktop")[0]
-    return len(ids) >= 32 and ids[:16] == current
+    return (len(ids) >= 32 and ids[:16] == current
+            and (target is None or ids[16:32] == target.bytes_le))
 
 
 def request(connection, route):
@@ -73,33 +75,61 @@ def prepare(game):
     return profile_id
 
 
-def start(game, profile_id, background, warp=False):
-    startup = subprocess.STARTUPINFO()
-    if background:
-        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startup.wShowWindow = 4
-        if not desktop_ready():
-            raise ValueError("Desktop 1 must be active and Desktop 2 available")
+def start(game, profile_id, background, warp=False, *, display=None):
+    target = None
+    invisible = False
+    if display is not None:
+        low, guid, mode = display.split(" ")
+        target = UUID(guid)
+        invisible = mode in ("--invisible", "--invisible-warp")
+        expected = "--start"
+        if background:
+            expected = "--invisible" if invisible else "--background"
+            if warp:
+                expected += "-warp"
+        if (mode != expected or low not in ("True", "False") or bool(target.int) != background
+                or warp and (not background or low != "True")):
+            raise ValueError("Inconsistent display options")
     config = "{'BackendUrl':'https://" + server + "','Version':'live','MatchingVersion':'live'}"
     environment = os.environ.copy()
     environment.pop("__COMPAT_LAYER", None)
+    environment.pop("SPT_RAID_DISPLAY", None)
+    if display is not None:
+        environment["SPT_RAID_DISPLAY"] = display
     graphics = ["-force-d3d11", "-force-driver-type-warp", "-force-gfx-direct"] if warp else ["-force-gfx-jobs", "native"]
-    process = subprocess.Popen([str(game / "EscapeFromTarkov.exe"), *graphics,
-                                "-token=" + profile_id, "-config=" + config], cwd=game, startupinfo=startup,
+    if invisible:
+        graphics.extend(["-screen-fullscreen", "0"])
+    args = [str(game / "EscapeFromTarkov.exe"), *graphics, "-token=" + profile_id, "-config=" + config]
+    if invisible:
+        import private_desktop
+
+        return private_desktop.launch(args, game, environment, target)
+    startup = subprocess.STARTUPINFO()
+    if background:
+        if not desktop_ready(target):
+            raise ValueError("Desktop 1 must be active and Desktop 2 unchanged")
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = 4
+    process = subprocess.Popen(args, cwd=game, startupinfo=startup,
                                env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return process.pid
 
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 3 or sys.argv[1] not in ("--check", "--start", "--background", "--background-warp"):
+        modes = ("--check", "--start", "--background", "--background-warp", "--invisible", "--invisible-warp")
+        if len(sys.argv) not in (3, 4) or sys.argv[1] not in modes:
             sys.exit("Use the test runner or --check GAME_DIR")
+        mode = sys.argv[1]
+        display = sys.argv[3] if len(sys.argv) == 4 else None
+        if (display is None and mode.startswith("--invisible")) or (display is not None and not display.endswith(" " + mode)):
+            sys.exit("Missing or inconsistent display options")
         game = Path(sys.argv[2]).resolve(strict=True)
         token = prepare(game)
-        if sys.argv[1] == "--check":
+        if mode == "--check":
             print("Local SPTRaidTest login, file hashes, profile identity and wipe check passed")
         else:
-            print(start(game, token, sys.argv[1] != "--start", sys.argv[1] == "--background-warp"))
+            print(start(game, token, mode != "--start", mode.endswith("-warp"), display=display))
     except FileNotFoundError:
         sys.exit("Missing game file, hash manifest, certificate or profile. Check the install and build first.")
     except Exception as error:
