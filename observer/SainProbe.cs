@@ -7,6 +7,7 @@ using BepInEx;
 using EFT;
 using HarmonyLib;
 using SAIN;
+using SAIN.Classes.Bot.Sense.Hearing;
 using SAIN.Components;
 using SAIN.Components.BotController;
 using SAIN.Preset.Server;
@@ -35,6 +36,7 @@ public sealed partial class Observer
         public int BeforeActivation { get; set; }
         public int AfterRemoval { get; set; }
         public int SoundCallbacks { get; set; }
+        public int SainInputs { get; set; }
         public int SainSounds { get; set; }
         public int Samples { get; set; }
         public string? Personality { get; set; }
@@ -56,6 +58,8 @@ public sealed partial class Observer
     }
 
     partial void StartMixer();
+    private static readonly bool directHearing = typeof(SAINPlugin).Assembly.GetName().Version?.Major == 5;
+    private static BotSpawnController? observedSpawn;
     static partial void SampleMixer(BotOwner bot, Stats stats);
     partial void EndMixer(ref object? report);
 
@@ -75,9 +79,17 @@ public sealed partial class Observer
             postfix: new HarmonyMethod(typeof(Observer), nameof(SoundCallback)));
         harmony.Patch(AccessTools.Method(typeof(BotHearingSensor), nameof(BotHearingSensor.SoundHeared)),
             postfix: new HarmonyMethod(typeof(Observer), nameof(SoundHeard)));
+        if (directHearing)
+            harmony.Patch(AccessTools.Method(typeof(HearingInput), nameof(HearingInput.CheckAddSoundToCache)),
+                prefix: new HarmonyMethod(typeof(Observer), nameof(DirectSound)));
         harmony.Patch(AccessTools.Method(typeof(Firemode), "TryCheckWeapon"),
             prefix: new HarmonyMethod(typeof(Observer), nameof(BeforeCheck)),
             postfix: new HarmonyMethod(typeof(Observer), nameof(AfterCheck)));
+#if COMBAT_PROBE
+        StartCombat(harmony);
+        StartShots(Path.ChangeExtension(probePath, ".jsonl"), harmony);
+        StartSounds(harmony);
+#endif
     }
 
     private static void BeforeCheck(float ___CheckMagTimer, out float __state) => __state = ___CheckMagTimer;
@@ -95,8 +107,19 @@ public sealed partial class Observer
         __0.Hearing.OnEnemySoundHeard += (sound, _) =>
         {
             stats.SainSounds++;
+#if COMBAT_PROBE
+            HeardCue(stats.Id, sound);
+#endif
             if (sound.IsGunShot && !sound.IsAI && stats.Match(sound.Sound.Range) is { } cue) cue.Sain++;
         };
+    }
+
+    private static void DirectSound(HearingInput __instance, SAIN.Components.PlayerComponentSpace.SoundEvent __0)
+    {
+        if (__instance.BotOwner is not { } owner || !counts.TryGetValue(owner.Pointer, out var stats)) return;
+        stats.SainInputs++;
+        if (__0.IsGunShot && __0.PlayerComponent?.Player?.IsYourPlayer == true && stats.Match(__0.Range) is { } cue)
+            cue.Received++;
     }
 
     private static void VanillaSound(BotHearingSensor __instance, IPlayer __0, float __2, AISoundType __3)
@@ -148,7 +171,12 @@ public sealed partial class Observer
         stats.Excluded = SAINEnableClass.IsBotExcluded(bot);
         SampleVision(bot, stats);
         var attached = bot.gameObject.GetComponents<BotComponent>();
-        var registered = BotSpawnController.Instance?.GetSAIN(bot);
+        var spawn = BotSpawnController.Instance;
+        observedSpawn ??= spawn;
+        var registered = spawn?.GetSAIN(bot);
+#if COMBAT_PROBE
+        SampleCombat(bot, stats, registered);
+#endif
         SampleMixer(bot, stats);
         if (registered?.Info is { } info)
         {
@@ -183,11 +211,18 @@ public sealed partial class Observer
 
     partial void EndSain(ref bool written)
     {
-        var spawn = BotSpawnController.Instance;
+#if COMBAT_PROBE
+        EndCombat();
+        EndShots();
+        EndSounds();
+#endif
+        var spawn = observedSpawn;
+        observedSpawn = null;
         object? mixer = null;
         EndMixer(ref mixer);
         var result = new {
             mixer,
+            directHearing,
             world, frame = Time.frameCount, preset = SAINPlugin.LoadedPreset?.Info?.Name,
             vanillaScavs = SAINPlugin.LoadedPreset?.GlobalSettings.General.VanillaBots.VanillaScavs,
             unassignedErrors,

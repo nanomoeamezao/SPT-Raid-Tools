@@ -90,6 +90,19 @@ class RaidTests(unittest.TestCase):
                            PersonalitySamples=0 if bot["Excluded"] else 4,
                            PersonalityChanges=0, PersonalityMismatches=0)
         check(events, map(json.dumps, records), personalities=True)
+        with self.assertRaisesRegex(ValueError, "ORBIT"):
+            check(events, map(json.dumps, records), orbit=True)
+        for record in records:
+            for bot in record["bots"]:
+                if bot["Role"] in ("pmcUSEC", "pmcBEAR"):
+                    bot["OrbitChoices"] = ["Rat"]
+        check(events, map(json.dumps, records), orbit=True)
+        pmc = next(b for b in records[1]["bots"] if b.get("OrbitChoices"))
+        for choices in ([], ["Chad"], ["Rat", "Chad"]):
+            pmc["OrbitChoices"] = choices
+            reason = "ORBIT mismatch" if choices else "ORBIT coverage"
+            with self.assertRaisesRegex(ValueError, reason):
+                check(events, map(json.dumps, records), orbit=True)
         single = [line for line in events if json.loads(line)["world"] <= 1]
         check(single, [json.dumps(records[0])], personalities=True, raids=1, map_id="factory4_day")
         for options in ({}, {"raids": 1, "map_id": "Woods"}):
@@ -206,6 +219,24 @@ class RaidTests(unittest.TestCase):
                 bot[field] = 1 if field == "VanillaSounds" else 0
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "hearing isolation failed"):
                 check(lines, map(json.dumps, probe))
+
+    def test_detached_sensor_requires_observed_sain_inputs_and_no_vanilla_processing(self):
+        events, records = mixed_capture()
+        for record in records:
+            record["directHearing"] = True
+            for bot in record["bots"]:
+                bot["SainInputs"] = 0 if bot["Excluded"] else 2
+                if not bot["Excluded"]:
+                    bot["SoundCallbacks"] = 0
+        check(events, map(json.dumps, records), hearing=True)
+        records[1]["bots"][1]["VanillaSounds"] = 1
+        with self.assertRaisesRegex(ValueError, "hearing isolation"):
+            check(events, map(json.dumps, records), hearing=True)
+        records[1]["bots"][1]["VanillaSounds"] = 0
+        for bot in records[1]["bots"]:
+            bot["SainInputs"] = 0
+        with self.assertRaisesRegex(ValueError, "hearing isolation"):
+            check(events, map(json.dumps, records), hearing=True)
 
     def test_lifecycle_and_teardown(self):
         for field, value in (("Adds", 0), ("Updates", 0), ("Disposals", 0), ("Disposals", 2),

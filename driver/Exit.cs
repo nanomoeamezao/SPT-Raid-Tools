@@ -41,7 +41,7 @@ internal static class Exit
         game.Stop(player.ProfileId, ExitStatus.Left, string.Empty, 0);
     }
 
-    internal static string? Step(string? previous)
+    internal static string? Step(string? previous, bool killed)
     {
         if (Singleton<GameWorld>.Instance != null) return null;
 
@@ -99,7 +99,7 @@ internal static class Exit
         string? AdvanceExitStatus()
         {
             var result = current.TryCast<SessionResultExitStatus.ExitStatusScreenController>();
-            if (result?.ActiveProfile?.Nickname != ProfileName || result.ExitStatus != ExitStatus.Left
+            if (result?.ActiveProfile?.Nickname != ProfileName || result.ExitStatus != (killed ? ExitStatus.Killed : ExitStatus.Left)
                 || screens.SessionResultExitStatus is not { isActiveAndEnabled: true } screen
                 || previous != null)
                 return null;

@@ -50,7 +50,8 @@ def check_magazine(result):
     return f"World {world}: gifter received the EFT magazine animation event"
 
 
-def check(capture, probe, hearing=False, magazine=False, personalities=False, *, raids=2, map_id=None):
+def check(capture, probe, hearing=False, magazine=False, personalities=False, *, raids=2, map_id=None, orbit=False):
+    personalities = personalities or orbit
     verify(capture, raids=raids, map_id=map_id)
     active = {world: {} for world in range(1, raids + 1)}
     ends = {}
@@ -92,6 +93,16 @@ def check(capture, probe, hearing=False, magazine=False, personalities=False, *,
                     raise ValueError(f"world {world} bot {bot['Id']} has missing or inconsistent personality evidence")
         if personalities:
             reports.append(f"World {world}: {len(enabled)} stable SAIN personalities with current preset settings")
+        if orbit:
+            pmcs = [b for b in enabled if b["Role"] in ("pmcUSEC", "pmcBEAR")]
+            observed = [b for b in pmcs if b.get("OrbitChoices")]
+            for bot in observed:
+                if bot["OrbitChoices"] != [bot["Personality"]]:
+                    raise ValueError(f"world {world} bot {bot['Id']} ORBIT mismatch, "
+                                     f"read {bot['OrbitChoices']}, expected {bot['Personality']}")
+            if not pmcs or len(observed) != len(pmcs):
+                raise ValueError(f"world {world} ORBIT coverage {len(observed)}/{len(pmcs)} SAIN PMCs")
+            reports.append(f"World {world}: ORBIT read matching personalities for {len(pmcs)} PMCs")
         retained = {k: result[k] for k in ("dictionary", "activeSet", "groups") if result[k] != 0}
         if not result["worldReleased"] or retained:
             raise ValueError(f"world {world} teardown incomplete: {retained}")
@@ -122,9 +133,11 @@ def check(capture, probe, hearing=False, magazine=False, personalities=False, *,
                 late = sum(b["AfterRemoval"] for b in enabled)
                 early = sum(b["BeforeActivation"] for b in enabled)
                 timing = f" ({early} before activation, {processed-early-late} during, {late} after removal)"
-            if not callbacks or processed:
-                raise ValueError(f"world {world} SAIN hearing isolation failed: {callbacks} inputs, {processed} vanilla{timing}")
-            reports.append(f"World {world}: {callbacks} callbacks to SAIN bots, {processed} vanilla inner calls, "
+            direct = result.get("directHearing") is True
+            inputs = sum(b["SainInputs"] for b in enabled) if direct else callbacks
+            if not inputs or processed or (direct and (callbacks or any(b["SainInputs"] for b in bots if b["Excluded"]))):
+                raise ValueError(f"world {world} SAIN hearing isolation failed: {inputs} inputs, {callbacks} EFT callbacks, {processed} vanilla{timing}")
+            reports.append(f"World {world}: {inputs} {'direct inputs' if direct else 'callbacks'} to SAIN bots, {processed} vanilla inner calls, "
                            f"{sum(b['SainSounds'] for b in enabled)} SAIN reactions")
         reports.append(f"World {world}: {len(enabled)} SAIN, {len(bots)-len(enabled)} vanilla, "
                        f"{sum(b['Updates'] for b in enabled)} SAIN updates, clean disposal")
@@ -137,6 +150,7 @@ if __name__ == "__main__":
     parser.add_argument("--hearing", action="store_true")
     parser.add_argument("--magazine", action="store_true")
     parser.add_argument("--personalities", action="store_true", help="Require stable choices and matching preset settings")
+    parser.add_argument("--orbit", action="store_true", help="Also require matching ORBIT reads for each SAIN PMC")
     parser.add_argument("--raids", type=int, default=2)
     parser.add_argument("--map", help="Require this location ID instead of Factory or Interchange.")
     args = parser.parse_args()
@@ -144,6 +158,6 @@ if __name__ == "__main__":
     try:
         print(*check(path.read_bytes().splitlines(), path.with_suffix(".sain").read_bytes().splitlines(),
                      hearing=args.hearing, magazine=args.magazine, personalities=args.personalities,
-                     raids=args.raids, map_id=args.map), sep="\n")
+                     raids=args.raids, map_id=args.map, orbit=args.orbit), sep="\n")
     except (OSError, ValueError, KeyError, TypeError) as error:
         sys.exit(f"INCOMPLETE - {error}")

@@ -36,6 +36,7 @@ def verify(lines, *, raids=2, map_id=None, empty=False):
                 phase = "raid"
                 location = None
                 bots = {}
+                deaths = set()
                 roles = set()
                 samples = 0
                 last_sample = -1
@@ -59,6 +60,11 @@ def verify(lines, *, raids=2, map_id=None, empty=False):
                     roles.add(data["role"])
             elif kind == "left":
                 del bots[data["id"]]
+            elif kind == "bot_death":
+                bot = data["id"]
+                if type(bot) is not int or bots.get(bot) != "Active" or bot in deaths:
+                    raise ValueError(f"duplicate or untracked active bot death for {bot}")
+                deaths.add(bot)
             elif kind == "ticks":
                 if frame <= last_sample:
                     raise ValueError("duplicate tick sample")

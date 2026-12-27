@@ -27,6 +27,8 @@ $game = Read-Host 'Enter the path to your disposable SPT installation'
 
 For SAIN, install the matching client, server and dependencies first. Run `.\build.ps1 -GameDir $game -SainProbe` instead. Use the unmodified Default preset. Both builds write to the same output folders. Install the two DLLs from the same build.
 
+For detailed Factory captures, use `.\build.ps1 -GameDir $game -CombatProbe`. This includes the SAIN probe. Add `-MixerProbe` for Mixer assignment records. Rebuild both plugins whenever you switch SAIN versions. Use the independent build first to establish that the client completes both raids. Leave detailed tracing off for frame timing comparisons.
+
 | Source under the repository | Destination under the game folder |
 | --- | --- |
 | `observer/bin/Release/net10.0/RaidObserver.dll` | `BepInEx/plugins/RaidObserver/RaidObserver.dll` |
@@ -83,11 +85,14 @@ Add options to `.\driver\run.ps1 -GameDir $game -StartClient -CloseClient`. Dayt
 | `-Factory -LongRun` | Collects 90 active samples per raid. The SAIN build also records combat transitions. |
 | `-Factory -Encounters` | Spawns a BEAR and a USEC, checks placement, then looks for target acquisition, a bullet hit between the pair and removal of both bots. |
 | `-Factory -Encounters -ScavPair` | Pairs a Scav with a BEAR, then a USEC. The SAIN build switches Scavs to vanilla behavior in the second raid. |
+| `-Factory -CombatTrial` | Requires `-CombatProbe`. Uses the first clear pair of points from four fixed locations. Match the logged fixture index between runs. Observes the PMC and Scav for up to 20 seconds, then allows a surviving PMC time to resume patrol. |
+| `-Factory -DamageTrial` | Requires `-CombatProbe`. Places one Scav opposite the vulnerable test PMC and sets the damage coefficient to 0.1. A bullet can still kill the PMC. Restores health once at placement and checks head and chest health. Observes until head and body hits, death or a 20 second deadline. A lethal trial requires world disposal and a verified killed result. The second raid requests vanilla Scavs. |
+| `-Factory -SoundTrial` | Requires `-CombatProbe` and an equipped, lowered firearm. Sends a 1.125 m gear cue to check the observer, then seeks a clear spot near a SAIN PMC. Measures silence, aiming, lowering the weapon, walking and an attempted door breach. An unavailable breach leaves that cue inconclusive and preserves the earlier observations. |
 | `-HearingTrial` | Requires the SAIN build. Compares weak and loud simulated gunshots across vanilla Scavs and SAIN PMCs on Interchange or with `-Factory`. |
-| `-Factory -EditorTrial` | Requires the SAIN build. Opens the editor, saves a temporary custom preset and checks readback. Keep the `editor-preset-key` from the driver trace. |
+| `-Factory -EditorTrial` | Requires the SAIN 4.5.1 build. The SAIN 5 port lacks these editor controls. Opens the editor, saves a temporary custom preset and checks readback. Keep the `editor-preset-key` from the driver trace. |
 | `-Factory -EditorVerify KEY` | On a fresh SAIN launch, checks the saved preset, verifies ownership and deletes that trial preset. Use the 32-character key from the first phase. |
 
-Encounters and long runs set the test PMC's damage coefficient to zero in the local raid. The bots remain vulnerable. Interrupted editor trials can leave a temporary server preset. Missing stimuli, unverified spawns and incomplete combat leave a trial inconclusive.
+Encounters, combat, sound and long runs set the test PMC's damage coefficient to zero in the local raid. The damage trial requires a positive starting coefficient and sets it to 0.1. The bots remain vulnerable. Interrupted editor trials can leave a temporary server preset. Missing stimuli, unverified spawns and incomplete combat leave a trial inconclusive.
 
 ## Check bot personalities
 
@@ -110,6 +115,15 @@ Look under `BepInEx/RaidObserver` in the game folder. Files from one launch shar
 | `python -B observer/verify_sain.py PATH.jsonl` | Per-bot lifecycles, firearm tracking, hearing isolation and SAIN teardown. Add `--hearing` for the mixed trial or `--magazine` for the gifter animation check. |
 | `python -B observer/verify_vision.py PATH.jsonl` | Mixed vanilla and SAIN look tasks, weather coefficients and visibility checks from a hearing trial. |
 | `python -B observer/performance.py PATH.jsonl` | Active frame-time percentiles and process private memory for each raid. |
+| `python -B observer/performance.py --comparison PATH.jsonl` | Separates active frames from the two frames before each confirmed bot death through five frames after. Requires complete windows and private memory at both menu visits. |
+| `python -B observer/verify_combat.py PATH.jsonl` | Reports all bots first, then the controlled pair from each verified placement until cleanup. Match fixture indices across builds. Other bots cannot supply the pair’s bend, handoff or excluded movement. Review simultaneous inputs and navmesh corrections by bot, layer and frame before attributing a fault. |
+| `python -B observer/verify_shots.py PATH.jsonl --aim` | Requires fresh aim recalculations on both paths, the final offset at firing, target loss and reacquisition, plus an excluded shooter. |
+| `python -B observer/verify_shots.py PATH.jsonl --damage` | Joins the controlled Scav's shots to local PMC impacts, controller decisions and health changes. Requires head and body evidence for registered and excluded shooters. Registration at the decision determines attribution. |
+| `python -B observer/verify_sounds.py PATH.jsonl` | Matches `.driver` cue windows with playback, delivery and listener records in `.sounds`. |
+| `python -B observer/verify_sounds.py PATH.jsonl --grenades` | Links accepted throws to releases and checks for one SAIN collision notification with a 0.35 second timer per bounce. A disabled release fails. Check for actual denied attempts before judging restrictions. |
+| `python -B observer/verify_sain.py PATH.jsonl --orbit` | Requires stable preset choices and a matching personality read by ORBIT for every SAIN PMC. A PMC that ORBIT never queries leaves this check incomplete. |
+
+Keep the `.jsonl`, `.driver`, `.sain`, `.combat`, `.shots` and `.sounds` files from each detailed run together. The detailed movement, shot and sound checks use exit code 2 for incomplete evidence and 1 for observations requiring review. Run them separately after the runner's lifecycle checks. Review the pair's recorded positions and roles before comparing runs. Keep software and hardware timing results separate.
 
 Replace `PATH` with the capture path without its extension. A lifecycle pass can coexist with weapon animation errors. Review the separate probe reports. Background rendering, frame caps and instrumentation affect timing. Short runs cannot establish long-raid stability or normal GPU performance.
 

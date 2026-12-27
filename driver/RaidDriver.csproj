@@ -9,11 +9,17 @@
     <Reference Include="@(Loader)" HintPath="$(Spt5GameDir)/BepInEx/core/%(Identity).dll" Private="false" />
     <Reference Include="@(Game)" HintPath="$(Spt5GameDir)/BepInEx/interop/%(Identity).dll" Private="false" />
   </ItemGroup>
-  <ItemGroup Condition="'$(SainProbe)' != 'true'">
+  <ItemGroup Condition="'$(EditorProbe)' != 'true'">
     <Compile Remove="EditorTrial.cs" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(EditorProbe)' == 'true'">
+    <DefineConstants>$(DefineConstants);EDITOR_PROBE</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(SainProbe)' == 'true'">
     <DefineConstants>$(DefineConstants);SAIN_PROBE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(CombatProbe)' == 'true'">
+    <DefineConstants>$(DefineConstants);COMBAT_PROBE</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(SainProbe)' == 'true'">
     <Reference Include="SPTushonka.Common" HintPath="$(Spt5GameDir)/BepInEx/plugins/sptushonka/SPTushonka.Common.dll" Private="false" />

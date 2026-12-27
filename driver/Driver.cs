@@ -32,12 +32,17 @@ public sealed partial class Driver : BasePlugin
     private long next, deadline, exitAfter;
     private int raid, samples;
     private bool sampledMesh, encounters, longRun, scavPair, protectedObserver;
+    private bool combatTrial = false, damageTrial = false, soundTrial = false;
+    private bool damageDeath;
     private bool selected, mapped, disposed, closeClient, finalMenu;
     private string? previous, lastScreen;
     private TestDisplay? display;
 #if SAIN_PROBE
-    private bool hearingTrial, changedScavs, editorTrial;
+    private bool hearingTrial, changedScavs;
+#if EDITOR_PROBE
+    private bool editorTrial;
     private string? editorVerify;
+#endif
     private int cues;
 
     private void SetVanillaScavs(bool enabled)
@@ -46,7 +51,11 @@ public sealed partial class Driver : BasePlugin
         if (enabled && settings.VanillaScavs) throw new InvalidOperationException("Expected default Scav settings");
         settings.VanillaScavs = enabled;
         changedScavs = enabled;
+#if EDITOR_PROBE
         SAIN.BigBrainHandler.BrainAssignment.ToggleVanillaLayersForScavs(enabled);
+#else
+        SAIN.BigBrainHandler.BrainAssignment.ToggleVanillaLayersForAllBots();
+#endif
         Record($"vanilla-scavs={enabled}");
     }
 
@@ -56,7 +65,7 @@ public sealed partial class Driver : BasePlugin
         var manager = SAIN.Components.BotManagerComponent.Instance;
         if (manager == null || manager.GameWorld.Pointer != Singleton<GameWorld>.Instance.Pointer)
             throw new InvalidOperationException("Missing current SAIN world");
-        manager.BotHearing.PlayAISound(player.ProfileId, SAIN.Preset.Shared.Enums.SAINSoundType.Shot,
+        manager.BotHearing.PlayAISound(player.TryCast<IPlayer>(), SAIN.Preset.Shared.Enums.SAINSoundType.Shot,
             player.Position, range, 1f);
         cues++;
         Record(cues == 1 ? "weak-shot" : "loud-shot");
@@ -112,14 +121,42 @@ public sealed partial class Driver : BasePlugin
 
     private void Finish(string reason)
     {
-#if SAIN_PROBE
-        if (editorTrial) CancelEditorTrial();
-        if (changedScavs) SetVanillaScavs(false);
-#endif
         phase = Phase.Done;
-        reader?.Dispose();
-        Record(reason);
-        if (display?.Invisible == true || (reason == "complete" && closeClient)) Application.Quit();
+        try
+        {
+#if EDITOR_PROBE
+            if (editorTrial) CancelEditorTrial();
+#endif
+#if SAIN_PROBE
+            if (changedScavs) SetVanillaScavs(false);
+#endif
+        }
+        catch (Exception error)
+        {
+            Log.LogError($"Trial cleanup failed: {error}");
+            reason = $"cleanup-failed {reason}";
+        }
+        try
+        {
+            reader?.Dispose();
+            Record(reason);
+        }
+        finally
+        {
+            if (display?.Invisible == true || (reason == "complete" && closeClient)) Application.Quit();
+        }
+    }
+
+    private void AwaitKilledResult(Encounter trial, int frame, long now)
+    {
+        Record($"damage end frame={frame}");
+        Record("damage player-killed");
+        trial.Detach();
+        trial.Stage = EncounterStage.Done;
+        damageDeath = true;
+        phase = Phase.Results;
+        previous = null;
+        deadline = now + 120000;
     }
 
     internal void Update()
@@ -147,17 +184,26 @@ public sealed partial class Driver : BasePlugin
                 longRun = payload == """{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"long":true}""";
                 Entry.Factory = longRun || encounters || payload == """{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true}""";
                 closeClient = Entry.Factory || payload == """{"profile":"SPTRaidTest","map":"Interchange","raids":2,"close":true}""";
-#if SAIN_PROBE
+#if EDITOR_PROBE
                 const string verifyPrefix = "{\"profile\":\"SPTRaidTest\",\"map\":\"factory4_day\",\"raids\":2,\"close\":true,\"editorVerify\":\"";
                 if (payload.StartsWith(verifyPrefix, StringComparison.Ordinal) && payload.EndsWith("\"}", StringComparison.Ordinal)
                     && Guid.TryParseExact(payload[verifyPrefix.Length..^2], "N", out var marker))
                     editorVerify = marker.ToString("N");
                 editorTrial = editorVerify != null || payload == """{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"editor":true}""";
                 if (editorTrial) Entry.Factory = closeClient = true;
+#endif
+#if SAIN_PROBE
                 bool factoryHearing = payload == """{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"hearing":true}""";
                 Entry.Factory |= factoryHearing;
                 hearingTrial = factoryHearing || payload == """{"profile":"SPTRaidTest","map":"Interchange","raids":2,"close":true,"hearing":true}""";
                 closeClient |= hearingTrial;
+#if COMBAT_PROBE
+                combatTrial = payload == """{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"combat":true}""";
+                soundTrial = payload == """{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"sound":true}""";
+                damageTrial = payload == """{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"damage":true}""";
+                if (combatTrial || damageTrial) encounters = scavPair = true;
+                if (combatTrial || damageTrial || soundTrial) Entry.Factory = closeClient = true;
+#endif
 #endif
                 if (!closeClient && payload != """{"profile":"SPTRaidTest","map":"Interchange","raids":2}""")
                 {
@@ -196,6 +242,9 @@ public sealed partial class Driver : BasePlugin
                     data.GetProperty("controllerTicks").GetInt32() > 0) samples++;
                 if (kind == "world_end")
                 {
+                    if (damageTrial && phase == Phase.Raid && row.GetProperty("world").GetInt32() == raid
+                        && encounter is { Stage: EncounterStage.Observing } pending && pending.Raid == raid)
+                        AwaitKilledResult(pending, row.GetProperty("frame").GetInt32(), now);
                     if (phase != Phase.Results || !data.GetProperty("disposed").GetBoolean())
                     {
                         Finish("unexpected-exit");
@@ -207,12 +256,31 @@ public sealed partial class Driver : BasePlugin
             }
             if (phase == Phase.Raid)
             {
-                if ((encounters || longRun) && samples > 0 && !protectedObserver)
+                if (damageTrial && encounter is { Stage: EncounterStage.Observing } trial
+                    && Singleton<GameWorld>.Instance is { } world && world.Pointer == trial.World
+                    && world.MainPlayer is { IsYourPlayer: true, HealthController.IsAlive: false })
+                {
+                    AwaitKilledResult(trial, Time.frameCount, now);
+                    return;
+                }
+                if ((encounters || longRun || soundTrial) && !damageTrial && samples > 0 && !protectedObserver)
                 {
                     var (_, observer) = Exit.TestRaid();
                     observer.ActiveHealthController.SetDamageCoeff(0f);
                     protectedObserver = true;
                     Record("test-pmc damage-coefficient=0");
+                }
+                if (damageTrial && samples > 0 && !protectedObserver)
+                {
+                    var (_, observer) = Exit.TestRaid();
+                    if (!(observer.ActiveHealthController.DamageCoeff > 0))
+                        throw new InvalidOperationException("Damage trial requires a vulnerable test PMC");
+                    observer.ActiveHealthController.SetDamageCoeff(0.1f);
+                    if (observer.ActiveHealthController.DamageCoeff != 0.1f)
+                        throw new InvalidOperationException("Damage coefficient did not take effect");
+                    protectedObserver = true;
+                    Record("test-pmc damageable");
+                    Record("damage coefficient=0.1");
                 }
                 if (Entry.Factory && !sampledMesh && samples >= 2)
                 {
@@ -223,6 +291,9 @@ public sealed partial class Driver : BasePlugin
                 if ((encounters || longRun) && samples > 0) ObserveCombat();
 #endif
                 if (encounters && (samples < 3 || !EncounterStep())) return;
+#if COMBAT_PROBE
+                if (soundTrial && (samples < 3 || !SoundStep())) return;
+#endif
 #if SAIN_PROBE
                 if (hearingTrial)
                 {
@@ -230,7 +301,7 @@ public sealed partial class Driver : BasePlugin
                     else if (samples >= 5 && cues == 1) PlayCue(423.125f);
                 }
 #endif
-                if (samples < (longRun ? 90 : 10)) return;
+                if (samples < (longRun ? 90 : combatTrial ? 60 : 10)) return;
                 display?.Check(Record);
                 phase = Phase.Results;
                 previous = null;
@@ -265,7 +336,7 @@ public sealed partial class Driver : BasePlugin
                     if (now < exitAfter) return;
                 }
                 if (display?.WindowReady(Record) == false) return;
-#if SAIN_PROBE
+#if EDITOR_PROBE
                 if (raid == 0 && editorTrial && !EditorStep(editorVerify)) return;
 #endif
                 display?.Check(Record);
@@ -280,13 +351,14 @@ public sealed partial class Driver : BasePlugin
                 raid++;
 #if SAIN_PROBE
                 combat.Clear();
-                if (hearingTrial || (scavPair && raid == 2))
+                if (hearingTrial || soundTrial || (scavPair && raid == 2))
                 {
                     cues = 0;
                     SetVanillaScavs(true);
                 }
 #endif
                 samples = 0;
+                damageDeath = false;
                 protectedObserver = false;
                 sampledMesh = false;
                 mapped = disposed = false;
@@ -299,10 +371,12 @@ public sealed partial class Driver : BasePlugin
             string? step = phase switch
             {
                 Phase.Entry => Entry.Step(previous),
-                Phase.Results => Exit.Step(previous),
+                Phase.Results => Exit.Step(previous, damageDeath),
                 _ => null
             };
             if (step == null) return;
+            if (damageDeath && step is ("results-main-menu" or "results-exit-next"))
+                Record("damage verified-killed");
             previous = step;
             Record(step);
             if (step == "raid-ready")

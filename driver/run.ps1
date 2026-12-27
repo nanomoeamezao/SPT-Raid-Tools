@@ -1,7 +1,8 @@
 param([Parameter(Mandatory)][string]$GameDir,
       [switch]$StartClient, [switch]$Cancel, [switch]$LowGraphics, [switch]$Invisible, [switch]$Desktop2, [switch]$CloseClient,
       [switch]$HearingTrial, [switch]$KeepAwake, [switch]$Factory, [switch]$Encounters, [switch]$LongRun, [switch]$Warp,
-      [switch]$ScavPair, [switch]$EditorTrial, [ValidatePattern('^[0-9a-f]{32}$')][string]$EditorVerify)
+      [switch]$ScavPair, [switch]$EditorTrial, [ValidatePattern('^[0-9a-f]{32}$')][string]$EditorVerify,
+      [switch]$CombatTrial, [switch]$SoundTrial, [switch]$DamageTrial)
 
 $ErrorActionPreference = 'Stop'
 $launchOptions = @()
@@ -17,6 +18,12 @@ if ($Warp -and ((!$Desktop2 -and !$Invisible) -or !$LowGraphics -or !$CloseClien
 }
 if ($HearingTrial -and !$CloseClient) { throw 'Hearing trials require a fresh client with -CloseClient.' }
 if ($Factory -and !$CloseClient) { throw 'Factory requires -CloseClient.' }
+if ($CombatTrial -or $SoundTrial -or $DamageTrial) {
+    if (!$Factory -or $Encounters -or $ScavPair -or $LongRun -or $HearingTrial -or $EditorTrial -or $EditorVerify -or
+        ($CombatTrial -and ($SoundTrial -or $DamageTrial)) -or ($SoundTrial -and $DamageTrial)) {
+        throw 'Use -Factory with exactly one combat, sound or damage trial.'
+    }
+}
 if ($HearingTrial -and ($EditorTrial -or $EditorVerify -or $Encounters)) { throw 'Run hearing trials separately.' }
 if ($Encounters -and !$Factory) { throw 'Controlled encounters require -Factory.' }
 if ($ScavPair -and !$Encounters) { throw 'Scav pairs require -Encounters.' }
@@ -159,6 +166,9 @@ try {
     if ($Encounters) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"encounters":true}' }
     if ($ScavPair) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"scavPair":true}' }
     if ($LongRun) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"long":true}' }
+    if ($CombatTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"combat":true}' }
+    if ($SoundTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"sound":true}' }
+    if ($DamageTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"damage":true}' }
     if ($EditorTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"editor":true}' }
     if ($EditorVerify) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"editorVerify":"' + $EditorVerify + '"}' }
     $temp = "$request.$([guid]::NewGuid().ToString('N')).tmp"
@@ -181,11 +191,18 @@ try {
             if ($CloseClient -and !$client[0].WaitForExit(30000)) { throw 'Client still running after menu exit request.' }
             & python -B "$PSScriptRoot\..\observer\verify.py" $capture
             if ($LASTEXITCODE) { throw 'Observer rejected the capture.' }
-            if ($Encounters) {
+            if ($Encounters -or $CombatTrial) {
                 & python -B "$PSScriptRoot\..\observer\verify_encounters.py" $trace.FullName
                 if ($LASTEXITCODE) { throw 'Encounter evidence incomplete.' }
             }
             $probe = [IO.Path]::ChangeExtension($capture, '.sain')
+            if ($CombatTrial -or $SoundTrial -or $DamageTrial) {
+                foreach ($suffix in '.sain', '.combat', '.shots', '.sounds') {
+                    if (!(Test-Path -LiteralPath ([IO.Path]::ChangeExtension($capture, $suffix)))) {
+                        throw "Missing $suffix capture. Build both plugins with -CombatProbe."
+                    }
+                }
+            }
             if ($HearingTrial -and !(Test-Path -LiteralPath $probe)) { throw 'Missing SAIN hearing evidence.' }
             if (Test-Path -LiteralPath $probe) {
                 $options = @()

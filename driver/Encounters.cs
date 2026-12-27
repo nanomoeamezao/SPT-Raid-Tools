@@ -13,6 +13,12 @@ public sealed partial class Driver
 {
     private Encounter? encounter;
     private readonly List<Vector3> anchors = [];
+    private static readonly (Vector3 Start, Vector3 End)[] trialPositions = [
+        (new(-42f, 1.05f, 36f), new(-42f, 1.05f, 44f)),
+        (new(-36f, 1.05f, 48f), new(-38f, 1.22f, 55.7f)),
+        (new(59.6f, 0.23f, 43.45f), new(59.6f, 0.36f, 35.5f)),
+        (new(10.16f, 0f, -42.6f), new(18.16f, -0.25f, -43.46f))
+    ];
 
     internal bool EncounterStep()
     {
@@ -36,7 +42,7 @@ public sealed partial class Driver
         {
             if (encounter is { Stage: not EncounterStage.Done })
                 throw new InvalidOperationException("The previous encounter did not finish cleanup.");
-            encounter = new Encounter(raid, world.Pointer, spawner, owners, scavPair);
+            encounter = new Encounter(raid, world.Pointer, spawner, owners, scavPair, damageTrial);
         }
 
         var trial = encounter;
@@ -106,7 +112,7 @@ public sealed partial class Driver
             Record($"encounter spawn-verified slot={trial.Spawning + 1} role={slot.Role} side={slot.Side}");
             if (++trial.Spawning == trial.Pair.Length)
             {
-                if (trial.Pair[0].ProfileId == trial.Pair[1].ProfileId)
+                if (trial.Pair.Length == 2 && trial.Pair[0].ProfileId == trial.Pair[1].ProfileId)
                     throw new InvalidOperationException("Controlled spawn profiles overlap.");
                 trial.Stage = EncounterStage.Positioning;
                 trial.StopAt = now + 3000;
@@ -126,25 +132,43 @@ public sealed partial class Driver
     private void PositionStep(Encounter trial, GameWorld world, Player player, long now)
     {
         var first = trial.Pair[0];
-        var second = trial.Pair[1];
-        if (!first.Alive || !second.Alive)
+        var second = damageTrial ? null : trial.Pair[1];
+        if (!first.Alive || second is { Alive: false })
         {
             BeginEncounterCleanup(trial, "inconclusive lost-before-placement", now);
             return;
         }
 
         var a = first.Owner!.GetPlayer;
-        var b = second.Owner!.GetPlayer;
+        var b = second == null ? player : second.Owner!.GetPlayer;
         if (trial.Destination is { } placed)
         {
             if (Vector3.Distance(a.Position, trial.Anchor) <= 1.5f && Vector3.Distance(b.Position, placed) <= 1.5f
+                && (second != null || player.MovementContext.IsGrounded)
                 && NavMesh.SamplePosition(a.Position, out var firstPoint, 0.6f, NavMesh.AllAreas)
                 && NavMesh.SamplePosition(b.Position, out var secondPoint, 0.6f, NavMesh.AllAreas)
                 && ValidPair(world, player, a, b, firstPoint.position, secondPoint.position))
             {
                 trial.Stage = EncounterStage.Observing;
                 trial.StopAt = now + 20000;
-                Record($"pair hostility first={first.Owner.BotsGroup?.IsEnemy(b.TryCast<IPlayer>())} second={second.Owner.BotsGroup?.IsEnemy(a.TryCast<IPlayer>())}");
+                if (second == null)
+                {
+                    var health = player.ActiveHealthController;
+                    if (health.DamageCoeff != 0.1f)
+                        throw new InvalidOperationException("Damage coefficient changed before placement");
+                    health.RestoreFullHealth();
+                    if (!health.GetBodyPartHealth(EBodyPart.Head, false).AtMaximum
+                        || !health.GetBodyPartHealth(EBodyPart.Chest, false).AtMaximum || health.DamageCoeff != 0.1f)
+                        throw new InvalidOperationException("Test PMC needs full head and chest health before damage");
+                    Record("damage ready full-health");
+                    first.Listen(a.ProfileId, player);
+                    Record($"damage start shooter={a.GetInstanceID()} frame={Time.frameCount}");
+                }
+                else
+                {
+                    if (combatTrial) Record($"combat pair first={a.GetInstanceID()} second={b.GetInstanceID()} frame={Time.frameCount}");
+                    Record($"pair hostility first={first.Owner.BotsGroup?.IsEnemy(b.TryCast<IPlayer>())} second={second.Owner!.BotsGroup?.IsEnemy(a.TryCast<IPlayer>())}");
+                }
                 Record(FormattableString.Invariant($"encounter placement-verified slot1=({a.Position.x:F2},{a.Position.y:F2},{a.Position.z:F2}) slot2=({b.Position.x:F2},{b.Position.y:F2},{b.Position.z:F2})"));
             }
             else if (now >= trial.StopAt)
@@ -155,37 +179,43 @@ public sealed partial class Driver
             return;
         }
 
-        if (Acquired(first, second) || Acquired(second, first))
+        if (second != null && (Acquired(first, second) || Acquired(second, first)))
         {
             BeginEncounterCleanup(trial, "inconclusive paired-target-already-known", now);
             return;
         }
 
         var forward = Vector3.ProjectOnPlane(a.LookDirection, Vector3.up).normalized;
-        for (int i = 0; i < anchors.Count + 8; i++)
+        bool controlled = combatTrial || damageTrial;
+        for (int i = 0; i < (controlled ? trialPositions.Length : anchors.Count + 8); i++)
         {
-            var start = i < 8 ? a.Position : anchors[i - 8];
+            var start = controlled ? trialPositions[i].Start : i < 8 ? a.Position : anchors[i - 8];
             if (!NavMesh.SamplePosition(start, out var anchor, 0.6f, NavMesh.AllAreas)) continue;
             var direction = i < 8 ? Quaternion.Euler(0, i * 45, 0) * forward : forward;
-            var point = anchor.position + direction * 8;
+            var point = controlled ? trialPositions[i].End : anchor.position + direction * 8;
             if (!NavMesh.SamplePosition(point, out var sample, 0.6f, NavMesh.AllAreas)
                 || !ValidPair(world, player, a, b, anchor.position, sample.position))
                 continue;
 
             trial.Anchor = anchor.position;
+            if (controlled) Record($"fixture index={i}");
             trial.Destination = sample.position;
             trial.StopAt = now + 2500;
-            if (!first.Matches(first.Owner) || !second.Matches(second.Owner))
+            if (!first.Matches(first.Owner) || (second != null && !second.Matches(second.Owner)))
                 throw new InvalidOperationException("Lost identity before teleport.");
             if (Vector3.Distance(a.Position, anchor.position) > 0.6f)
                 first.Owner.BotsController.DevelopmentTeleportBot(first.Owner, anchor.position);
             if (Vector3.Distance(b.Position, sample.position) > 0.6f)
             {
-                second.Owner.BotsController.DevelopmentTeleportBot(second.Owner, sample.position);
+                if (second == null) player.Teleport(sample.position);
+                else second.Owner!.BotsController.DevelopmentTeleportBot(second.Owner, sample.position);
                 Record(FormattableString.Invariant($"placement initial-offset={Vector3.Distance(b.Position, sample.position):F2}"));
             }
-            first.Listen(b.ProfileId);
-            second.Listen(a.ProfileId);
+            if (second != null)
+            {
+                first.Listen(b.ProfileId);
+                second.Listen(a.ProfileId);
+            }
             return;
         }
 
@@ -196,7 +226,8 @@ public sealed partial class Driver
     {
         float distance = Vector3.Distance(first, second);
         if (distance is < 5 or > 12 || MathF.Abs(first.y - second.y) > 0.6f
-            || Vector3.Distance(first, player.Position) < 10 || Vector3.Distance(second, player.Position) < 10)
+            || (b.Pointer != player.Pointer &&
+                (Vector3.Distance(first, player.Position) < 10 || Vector3.Distance(second, player.Position) < 10)))
             return false;
 
         int geometry = LayersMaskController.HighPolyWithTerrainMask.value | LayersMaskController.PlayerStaticDoorMask.value;
@@ -217,11 +248,21 @@ public sealed partial class Driver
     private void ObserveEncounter(Encounter trial, long now)
     {
         var first = trial.Pair[0];
+        if (damageTrial)
+        {
+            if (first.Alive && !(first.HeadHit && first.BodyHit) && now < trial.StopAt) return;
+            Record($"damage end frame={Time.frameCount}");
+            BeginEncounterCleanup(trial, first.Hit ? "player-hit" : "no-player-hit", now);
+            return;
+        }
         var second = trial.Pair[1];
         ObserveTarget(first, second, 1);
         ObserveTarget(second, first, 2);
         if ((first.Hit || second.Hit) && (first.Acquired || second.Acquired))
+        {
+            if (combatTrial && first.Alive && second.Alive && now < trial.StopAt) return;
             BeginEncounterCleanup(trial, "pass paired-acquisition-and-bullet-hit", now);
+        }
         else if (!first.Alive || !second.Alive || now >= trial.StopAt)
             BeginEncounterCleanup(trial, "inconclusive incomplete-paired-combat", now);
 
@@ -250,9 +291,14 @@ public sealed partial class Driver
     private void BeginEncounterCleanup(Encounter trial, string outcome, long now)
     {
         trial.Outcome = outcome;
-        trial.StopAt = now + 20000;
+        trial.StopAt = now + (combatTrial && outcome.StartsWith("pass ") ? 45000 : 20000);
         trial.Stage = EncounterStage.Cleanup;
         foreach (var bot in trial.Pair) bot.StopListening();
+        if (damageTrial)
+        {
+            Record($"damage cleanup {outcome}");
+            return;
+        }
         Record($"encounter observed {outcome} acquisition={trial.Pair[0].Acquired || trial.Pair[1].Acquired} paired-hit={trial.Pair[0].Hit || trial.Pair[1].Hit}");
     }
 
@@ -269,6 +315,11 @@ public sealed partial class Driver
         {
             var slot = trial.Pair[i];
             if (slot.Cleaned || !slot.Started) continue;
+            if (combatTrial && i == 0 && slot.Alive && now < trial.StopAt - 20000)
+            {
+                pending = true;
+                continue;
+            }
             if (slot.Spawn?.IsCompleted != true)
             {
                 pending = true;
@@ -328,6 +379,7 @@ public sealed partial class Driver
         }
 
         if (pending) return;
+        if (combatTrial) Record($"combat end frame={Time.frameCount}");
         trial.Detach();
         trial.Stage = EncounterStage.Done;
         Record($"encounter outcome {trial.Outcome}");
@@ -349,12 +401,12 @@ public sealed partial class Driver
 
     private enum EncounterStage { Spawning, Positioning, Observing, Cleanup, Done }
 
-    private sealed class Encounter(int raid, nint world, BotSpawner spawner, List<BotOwner> existing, bool scav)
+    private sealed class Encounter(int raid, nint world, BotSpawner spawner, List<BotOwner> existing, bool scav, bool damage)
     {
         internal readonly int Raid = raid;
         internal readonly nint World = world;
         internal readonly BotSpawner Spawner = spawner;
-        internal readonly EncounterBot[] Pair = [
+        internal readonly EncounterBot[] Pair = damage ? [new(WildSpawnType.assault, EPlayerSide.Savage)] : [
             scav && raid == 2 ? new(WildSpawnType.pmcUSEC, EPlayerSide.Usec) : new(WildSpawnType.pmcBEAR, EPlayerSide.Bear),
             scav ? new(WildSpawnType.assault, EPlayerSide.Savage) : new(WildSpawnType.pmcUSEC, EPlayerSide.Usec)];
         private readonly HashSet<nint> original = new(existing.ConvertAll(bot => bot.Pointer));
@@ -426,7 +478,8 @@ public sealed partial class Driver
         internal string? ProfileId;
         internal int UnrelatedMatching;
         internal bool Started, Acquired, Cleaned;
-        internal volatile bool Removed, Hit;
+        internal volatile bool Removed, HeadHit, BodyHit;
+        internal bool Hit => HeadHit || BodyHit;
         private Player? hitPlayer;
         private Il2CppSystem.Action<DamageInfo, EBodyPart, float>? hitHandler;
 
@@ -435,13 +488,14 @@ public sealed partial class Driver
 
         internal bool Matches(BotOwner? owner) => owner != null && owner.SpawnProfileData?.SpawnParams?.Id_spawn == Token;
 
-        internal void Listen(string counterpart)
+        internal void Listen(string counterpart, Player? target = null)
         {
-            hitPlayer = Owner!.GetPlayer;
-            hitHandler = (Action<DamageInfo, EBodyPart, float>)((damage, _, _) =>
+            hitPlayer = target ?? Owner!.GetPlayer;
+            hitHandler = (Action<DamageInfo, EBodyPart, float>)((damage, part, _) =>
             {
-                if (damage.DamageType == EDamageType.Bullet && damage.Player?.iPlayer?.ProfileId == counterpart)
-                    Hit = true;
+                if (damage.DamageType != EDamageType.Bullet || damage.Player?.iPlayer?.ProfileId != counterpart) return;
+                if (part == EBodyPart.Head) HeadHit = true;
+                else BodyHit = true;
             });
             hitPlayer.add_BeingHitAction(hitHandler);
         }

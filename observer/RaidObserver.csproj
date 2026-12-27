@@ -9,6 +9,19 @@
     <Reference Include="@(Loader)" HintPath="$(Spt5GameDir)/BepInEx/core/%(Identity).dll" Private="false" />
     <Reference Include="@(Game)" HintPath="$(Spt5GameDir)/BepInEx/interop/%(Identity).dll" Private="false" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(SainProbe)' == 'true'">
+    <DefineConstants>$(DefineConstants);SAIN_PROBE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(CombatProbe)' == 'true'">
+    <DefineConstants>$(DefineConstants);COMBAT_PROBE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CombatProbe)' != 'true'">
+    <Compile Remove="CombatProbe.cs;ShotProbe.cs;SoundProbe.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CombatProbe)' == 'true'">
+    <GameExtra Include="UnityEngine.AIModule;UnityEngine.PhysicsModule;PlayerEnums;Assembly-CSharp-firstpass;NetworkPackets" />
+    <Reference Include="@(GameExtra)" HintPath="$(Spt5GameDir)/BepInEx/interop/%(Identity).dll" Private="false" />
+  </ItemGroup>
   <ItemGroup Condition="'$(SainProbe)' == 'true'">
     <SainAssembly Include="SAIN;SAIN.Preset.Shared" />
     <Reference Include="@(SainAssembly)" HintPath="$(Spt5GameDir)/BepInEx/plugins/SAIN/%(Identity).dll" Private="false" />

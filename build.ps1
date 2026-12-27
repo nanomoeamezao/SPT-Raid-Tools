@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$GameDir,
     [switch]$SainProbe,
-    [switch]$MixerProbe
+    [switch]$MixerProbe,
+    [switch]$CombatProbe
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,8 +13,10 @@ if ((Get-Item -LiteralPath "$game\EscapeFromTarkov.exe").VersionInfo.FilePrivate
 if ([Reflection.AssemblyName]::GetAssemblyName("$game\SPT_Runtime\SPTarkov.Server.Core.dll").Version -ne [version]'5.0.0.0') {
     throw 'Expected SPT 5.0.0'
 }
+$sain = $SainProbe -or $MixerProbe -or $CombatProbe
+$editor = $sain -and (Get-Item "$game\BepInEx\plugins\SAIN\SAIN.dll").VersionInfo.FileMajorPart -eq 4
 foreach ($project in 'observer/RaidObserver.csproj', 'driver/RaidDriver.csproj') {
-    dotnet build "$PSScriptRoot/$project" -c Release --disable-build-servers --source $PSScriptRoot "-p:Spt5GameDir=$game" "-p:SainProbe=$($SainProbe -or $MixerProbe)" "-p:MixerProbe=$([bool]$MixerProbe)"
+    dotnet build "$PSScriptRoot/$project" -c Release --disable-build-servers --source $PSScriptRoot "-p:Spt5GameDir=$game" "-p:SainProbe=$sain" "-p:EditorProbe=$editor" "-p:MixerProbe=$([bool]$MixerProbe)" "-p:CombatProbe=$([bool]$CombatProbe)"
     if ($LASTEXITCODE) { throw "Build failed for $project" }
 }
 
