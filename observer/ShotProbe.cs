@@ -29,7 +29,56 @@ public sealed partial class Observer
     private sealed record FiredShot(int Id, int Shooter, int RaidId, int FireIndex, int Fragment);
 
     private sealed record ImpactSample(int Id, FiredShot Shot, nint Pointer, Player Target, EBodyPart Part,
-        float? Before, bool Damageable, ImpactSample? Previous);
+        float? Before, float? Coefficient, bool Damageable, bool Armor, ImpactSample? Previous)
+    {
+        internal bool? InitialDecision;
+    }
+
+    private sealed record Command(int Id, nint Unit, int Target, EBodyPart Part)
+    {
+        internal int Count;
+        internal bool Hit, Denied, Interference;
+    }
+
+    private static Command? command;
+    public static int CommandShots => command?.Count ?? 0;
+    public static bool CommandDenied => command?.Denied == true;
+
+    public static string? BeginCommand(int id, BotOwner owner, Player target, EBodyPart part, int range,
+        Vector3 point, bool clear, string expected)
+    {
+        if (!ShotActive || command != null) throw new InvalidOperationException("Shot probe unavailable or still armed");
+        var actor = owner.GetPlayer;
+        var registration = ShotOwner(owner);
+        bool acquired = owner.Memory?.GoalEnemy?.Person?.RaidId == target.RaidId;
+        bool hostile = owner.BotsGroup.IsEnemy(target.TryCast<IPlayer>());
+        var weapon = owner.WeaponManager;
+        bool ready = weapon.IsWeaponReady && weapon.HaveBullets && !weapon.Reload.Reloading && owner.ShootData.CanShootByState;
+        bool full = target.ActiveHealthController.GetBodyPartHealth(part, false).AtMaximum;
+        if (registration.Owner != expected) return $"owner-{registration.Owner}-expected-{expected}";
+        if (!acquired || !hostile || !clear || !ready || !full)
+            return $"changed acquired={acquired} hostile={hostile} clear={clear} ready={ready} full={full}";
+        command = new(id, actor.Pointer, target.RaidId, part);
+        ShotWrite("command", new
+        {
+            command = id, unit = actor.GetInstanceID(), role = owner.Role.ToString(), owner = registration.Owner,
+            shooter = ShotPlayer(actor.RaidId), target = ShotPlayer(target.RaidId), part = part.ToString(), range,
+            distance = Vector3.Distance(actor.Position, target.Position), point = ShotVector(point),
+            full, clear, hostile, acquired, ready, weapon = weapon.CurrentWeapon.TemplateId.ToString()
+        });
+        return null;
+    }
+
+    public static bool EndCommand(bool accepted, bool stable)
+    {
+        if (command is not { } current) return false;
+        command = null;
+        if (!ShotActive) return false;
+        stable &= !current.Interference;
+        ShotWrite("release", new { command = current.Id, accepted, count = current.Count, stable });
+        shotTrace!.Flush();
+        return accepted && stable && current.Count == 1 && current.Hit;
+    }
 
     private static readonly Dictionary<int, int> shotPlayers = [];
     private static readonly Dictionary<nint, Recalculation> recalcByAim = [];
@@ -75,6 +124,8 @@ public sealed partial class Observer
             Hook(typeof(GameWorld), nameof(GameWorld.ShotDelegate), nameof(BeforeImpact), null, [typeof(Shot)], nameof(AfterImpact));
             Hook(typeof(ClientGameWorld), nameof(GameWorld.ShotDelegate), nameof(BeforeImpact), null, [typeof(Shot)], nameof(AfterImpact));
             Type[] damage = [typeof(Player), typeof(DamageInfo), typeof(EBodyPart)];
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(BotEnemiesMissController),
+                nameof(BotEnemiesMissController.ShouldApplyDamage), damage), postfix: Callback(nameof(InitialMissDecision), Priority.First));
             Hook(typeof(BotEnemiesMissController), nameof(BotEnemiesMissController.ShouldApplyDamage), null, nameof(MissDecision), damage);
             Hook(typeof(BotOwner), nameof(BotOwner.ShouldApplyDamage), null, nameof(LegacyDecision), damage);
             shotTrace.WriteLine(JsonSerializer.Serialize(new { kind = "ready", schema = 2,
@@ -113,6 +164,7 @@ public sealed partial class Observer
         lastAimTargets.Clear();
         lastAimStates.Clear();
         currentImpact = null;
+        command = null;
         aimCommand = null;
         nextRecalc = nextWrite = nextSteering = nextProjectile = nextImpact = 0;
     }
@@ -373,6 +425,8 @@ public sealed partial class Observer
             projectileShots[__0.Pointer] = fired;
             var owner = player.AIData?.BotOwner;
             var ownership = ShotOwner(owner);
+            var controlled = command?.Unit == player.Pointer ? command : null;
+            if (controlled != null) controlled.Count++;
             var aim = CurrentShotAim(owner);
             int target = owner == null ? 0 : ShotTarget(owner);
             bool aiming = aim != null && aim.Status != AimStatus.NoTarget;
@@ -394,6 +448,10 @@ public sealed partial class Observer
             ShotWrite("fire", new
             {
                 shot = fired.Id, shooter, unit = player.GetInstanceID(), role = owner?.Role.ToString(), owner = ownership.Owner,
+                command = controlled?.Id ?? 0, distance = controlled == null ? (float?)null :
+                    ShotFinite(Vector3.Distance(player.Position, game.MainPlayer.Position)),
+                ammo = controlled == null ? null : __0.Ammo?.TemplateId.ToString(),
+                origin = controlled == null ? null : ShotVector(__0.StartPosition), fireIndex = fired.FireIndex,
                 combat = ownership.Combat, target, aiming, recalc, steer, write, direction = ShotVector(__0.Direction),
                 end = aim == null ? null : ShotVector(aim.EndTargetPoint),
                 real = aim == null ? null : ShotVector(aim.RealTargetPoint),
@@ -420,7 +478,12 @@ public sealed partial class Observer
             var health = target.ActiveHealthController;
             float? before = health == null ? null : ShotFinite(health.GetBodyPartHealth(part, false).Current);
             bool damageable = health != null && health.IsAlive && health.DamageCoeff > 0 && before > 0;
-            currentImpact = __state = new(++nextImpact, fired, __0.Pointer, target, part, before, damageable, currentImpact);
+            bool armor = __0.BlockedBy.HasValue || __0.DeflectedBy.HasValue || __0.HitArmorItemID.HasValue;
+            currentImpact = __state = new(++nextImpact, fired, __0.Pointer, target, part, before,
+                health == null ? null : ShotFinite(health.DamageCoeff), damageable, armor, currentImpact);
+            if (command is { } current && target.RaidId == current.Target &&
+                __instance.GetAlivePlayerByRaidID(fired.RaidId)?.Pointer != current.Unit)
+                current.Interference = true;
         }
         catch (Exception error) { ShotFault("before_impact", error); }
     }
@@ -444,10 +507,16 @@ public sealed partial class Observer
                 local = impact.Target.IsYourPlayer, target = ShotPlayer(impact.Target.RaidId),
                 part = impact.Part.ToString(), before = impact.Before,
                 after = health == null ? null : ShotFinite(health.GetBodyPartHealth(impact.Part, false).Current),
-                damageable = impact.Damageable
+                damageable = impact.Damageable, coefficient = impact.Coefficient, armor = impact.Armor
             });
         }
         catch (Exception error) { ShotFault("after_impact", error); }
+    }
+
+    private static void InitialMissDecision(bool __result, bool __runOriginal)
+    {
+        if (ShotActive && currentImpact != null)
+            currentImpact.InitialDecision = __runOriginal ? __result : null;
     }
 
     private static void MissDecision(BotEnemiesMissController __instance, Player __0, DamageInfo __1, EBodyPart __2,
@@ -470,12 +539,22 @@ public sealed partial class Observer
             var impact = currentImpact;
             bool linked = verified && impact != null && impact.Shot.RaidId == person.RaidId &&
                 impact.Shot.FireIndex == damage.FireIndex && impact.Target.Pointer == target.Pointer && impact.Part == part;
+            var (registration, combat) = verified ? ShotOwner(owner) : ("unknown", false);
+            bool armor = damage.BlockedBy.HasValue || damage.DeflectedBy.HasValue || damage.DidArmorDamage > 0;
+            if (linked && controller != null && command is { } current && current.Unit == owner?.GetPlayer.Pointer &&
+                current.Target == target.RaidId && current.Part == part && !armor && !impact!.Armor && damage.Damage > 0)
+            {
+                current.Hit = true;
+                current.Denied |= !allowed;
+            }
             ShotWrite("decision", new
             {
                 impact = linked ? impact!.Id : 0, shot = linked ? impact!.Shot.Id : 0,
-                shooter = ShotPlayer(person.RaidId), owner = verified ? ShotOwner(owner).Owner : "unknown",
+                shooter = ShotPlayer(person.RaidId), owner = registration, combat, armor,
                 target = ShotPlayer(target.RaidId), part = part.ToString(), allowed, original,
-                damage = ShotFinite(damage.Damage), controller = controller == null ? "legacy" : "miss"
+                initial = linked && controller != null ? impact!.InitialDecision : null,
+                damage = ShotFinite(damage.Damage), fireIndex = damage.FireIndex, type = damage.DamageType.ToString(),
+                controller = controller == null ? "legacy" : "miss"
             });
         }
         catch (Exception error) { ShotFault("decision", error); }

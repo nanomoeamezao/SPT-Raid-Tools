@@ -127,6 +127,9 @@ public sealed partial class Driver : BasePlugin
 #endif
         try
         {
+#if COMBAT_PROBE && EDITOR_PROBE
+            ReleaseShooter();
+#endif
 #if EDITOR_PROBE
             if (editorTrial) CancelEditorTrial();
 #endif
@@ -152,7 +155,10 @@ public sealed partial class Driver : BasePlugin
 
     private void AwaitKilledResult(Encounter trial, int frame, long now)
     {
-        Record($"damage end frame={frame}");
+#if COMBAT_PROBE && EDITOR_PROBE
+        ReleaseShooter(killed: true);
+#endif
+        if (trial.Stage == EncounterStage.Observing) Record($"damage end frame={frame}");
         Record("damage player-killed");
         trial.Detach();
         trial.Stage = EncounterStage.Done;
@@ -208,6 +214,9 @@ public sealed partial class Driver : BasePlugin
 #endif
                 soundTrial = payload == """{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"sound":true}""";
                 damageTrial = payload == """{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"damage":true}""";
+#if EDITOR_PROBE
+                if (display?.Invisible == true && SelectShots(payload)) damageTrial = true;
+#endif
                 if (combatTrial || damageTrial) encounters = scavPair = true;
                 if (combatTrial || damageTrial || soundTrial) Entry.Factory = closeClient = true;
 #endif
@@ -253,7 +262,7 @@ public sealed partial class Driver : BasePlugin
                 if (kind == "world_end")
                 {
                     if (damageTrial && phase == Phase.Raid && row.GetProperty("world").GetInt32() == raid
-                        && encounter is { Stage: EncounterStage.Observing } pending && pending.Raid == raid)
+                        && encounter is { } pending && pending.Raid == raid)
                         AwaitKilledResult(pending, row.GetProperty("frame").GetInt32(), now);
                     if (phase != Phase.Results || !data.GetProperty("disposed").GetBoolean())
                     {
@@ -266,7 +275,7 @@ public sealed partial class Driver : BasePlugin
             }
             if (phase == Phase.Raid)
             {
-                if (damageTrial && encounter is { Stage: EncounterStage.Observing } trial
+                if (damageTrial && encounter is { } trial && trial.Raid == raid
                     && Singleton<GameWorld>.Instance is { } world && world.Pointer == trial.World
                     && world.MainPlayer is { IsYourPlayer: true, HealthController.IsAlive: false })
                 {

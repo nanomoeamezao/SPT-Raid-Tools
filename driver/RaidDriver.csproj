@@ -23,6 +23,7 @@
   </PropertyGroup>
   <ItemGroup Condition="'$(CombatProbe)' == 'true' And '$(EditorProbe)' == 'true'">
     <Reference Include="DrakiaXYZ-BigBrain" HintPath="$(Spt5GameDir)/BepInEx/plugins/DrakiaXYZ-BigBrain.dll" Private="false" />
+    <ProjectReference Include="../observer/RaidObserver.csproj" Private="false" />
   </ItemGroup>
   <ItemGroup Condition="'$(SainProbe)' == 'true'">
     <Reference Include="SPTushonka.Common" HintPath="$(Spt5GameDir)/BepInEx/plugins/sptushonka/SPTushonka.Common.dll" Private="false" />

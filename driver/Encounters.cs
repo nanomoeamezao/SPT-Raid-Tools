@@ -52,6 +52,14 @@ public sealed partial class Driver
         try
         {
             trial.Track(owners);
+#if COMBAT_PROBE && EDITOR_PROBE
+            if (shots.Count != 0 && trial.Stage is EncounterStage.Positioning or EncounterStage.Observing)
+            {
+                ControlledStep(trial, world, player, now);
+                next = now;
+                return false;
+            }
+#endif
             switch (trial.Stage)
             {
                 case EncounterStage.Spawning:
@@ -160,16 +168,7 @@ public sealed partial class Driver
                 trial.StopAt = now + 20000;
                 if (second == null)
                 {
-                    var health = player.ActiveHealthController;
-                    if (health.DamageCoeff != 0.1f)
-                        throw new InvalidOperationException("Damage coefficient changed before placement");
-                    health.RestoreFullHealth();
-                    if (!health.GetBodyPartHealth(EBodyPart.Head, false).AtMaximum
-                        || !health.GetBodyPartHealth(EBodyPart.Chest, false).AtMaximum || health.DamageCoeff != 0.1f)
-                        throw new InvalidOperationException("Test PMC needs full head and chest health before damage");
-                    Record("damage ready full-health");
-                    first.Listen(a.ProfileId, player);
-                    Record($"damage start shooter={a.GetInstanceID()} frame={Time.frameCount}");
+                    StartDamage(first, player);
                 }
                 else
                 {
@@ -229,10 +228,31 @@ public sealed partial class Driver
         if (now >= trial.StopAt) BeginEncounterCleanup(trial, "inconclusive no-clear-navmesh-pair", now);
     }
 
-    private static bool ValidPair(GameWorld world, Player player, Player a, Player b, Vector3 first, Vector3 second)
+    private void StartDamage(EncounterBot first, Player player)
+    {
+        RestoreHealth(player);
+        Record("damage ready full-health");
+        var actor = first.Owner!.GetPlayer;
+        first.Listen(actor.ProfileId, player);
+        Record($"damage start shooter={actor.GetInstanceID()} frame={Time.frameCount}");
+    }
+
+    private static void RestoreHealth(Player player)
+    {
+        var health = player.ActiveHealthController;
+        if (health.DamageCoeff != 0.1f)
+            throw new InvalidOperationException("Damage coefficient changed before placement");
+        health.RestoreFullHealth();
+        if (!health.GetBodyPartHealth(EBodyPart.Head, false).AtMaximum
+            || !health.GetBodyPartHealth(EBodyPart.Chest, false).AtMaximum || health.DamageCoeff != 0.1f)
+            throw new InvalidOperationException("Test PMC needs full head and chest health before damage");
+    }
+
+    private static bool ValidPair(GameWorld world, Player player, Player a, Player b, Vector3 first, Vector3 second, int range = 0)
     {
         float distance = Vector3.Distance(first, second);
-        if (distance is < 5 or > 12 || MathF.Abs(first.y - second.y) > 0.6f
+        if ((range == 0 ? distance is < 5 or > 12 : MathF.Abs(distance - range) > 0.2f)
+            || MathF.Abs(first.y - second.y) > 0.6f
             || (b.Pointer != player.Pointer &&
                 (Vector3.Distance(first, player.Position) < 10 || Vector3.Distance(second, player.Position) < 10)))
             return false;

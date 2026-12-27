@@ -88,6 +88,7 @@ Add options to `.\driver\run.ps1 -GameDir $game -StartClient -CloseClient`. Dayt
 | `-Factory -CombatTrial` | Requires `-CombatProbe`. Uses the first clear pair of points from four fixed locations. Match the logged fixture index between runs. Observes the PMC and Scav for up to 20 seconds, then allows a surviving PMC time to resume patrol. |
 | `-Factory -CombatTrial -Traversal` | Requires the SAIN 4.5.1 combat build. Before spawning the Scav, the driver sends the controlled PMC up the northeast stairs in raid one and the southwest ramp in raid two. The usual combat encounters follow. |
 | `-Factory -DamageTrial` | Requires `-CombatProbe`. Places one Scav opposite the vulnerable test PMC and sets the damage coefficient to 0.1. A bullet can still kill the PMC. Restores health once at placement and checks head and chest health. Observes until head and body hits, death or a 20 second deadline. A lethal trial requires world disposal and a verified killed result. The second raid requests vanilla Scavs. |
+| `-Factory -DamageTrial -ControlledShooting` | Requires `-Invisible` and the SAIN 4.5.1 `-CombatProbe` build. Commands single shots at the disposable PMC. See the controlled shooting procedure below. |
 | `-Factory -SoundTrial` | Requires `-CombatProbe` and an equipped, lowered firearm. Sends a 1.125 m gear cue to check the observer, then seeks a clear spot near a SAIN PMC. Measures silence, aiming, lowering the weapon, walking and an attempted door breach. An unavailable breach leaves that cue inconclusive and preserves the earlier observations. |
 | `-HearingTrial` | Requires the SAIN build. Compares weak and loud simulated gunshots across vanilla Scavs and SAIN PMCs on Interchange or with `-Factory`. |
 | `-Factory -EditorTrial` | Requires the SAIN 4.5.1 build. The SAIN 5 port lacks these editor controls. Opens the editor, saves a temporary custom preset and checks readback. Keep the `editor-preset-key` from the driver trace. |
@@ -96,6 +97,26 @@ Add options to `.\driver\run.ps1 -GameDir $game -StartClient -CloseClient`. Dayt
 Encounters, combat, sound and long runs set the test PMC's damage coefficient to zero in the local raid. The damage trial requires a positive starting coefficient and sets it to 0.1. The bots remain vulnerable. Interrupted editor trials can leave a temporary server preset. Missing stimuli, unverified spawns and incomplete combat leave a trial inconclusive.
 
 The traversal trial uses a temporary BigBrain layer for the spawned PMC. It requests a sprint through SAIN's mover after grounded placement. SAIN computes the path and drives the bot. The trial releases the layer before paired combat. This exercises the movement guards with a fixed goal. It does not reproduce an enemy's decisions. Keep the preset, navigation plugins and Factory bundle fixed when comparing runs with and without ORBIT.
+
+## Controlled shooting
+
+Use an isolated solo installation, a disposable unarmored `SPTRaidTest` PMC and the matching server. Build and install both plugins with `-CombatProbe`. Keep the Default preset. To request all distances and body parts in a pair of raids, run
+
+```powershell
+.\driver\run.ps1 -GameDir $game -StartClient -CloseClient -Invisible -LowGraphics -Warp -Factory -DamageTrial -ControlledShooting
+```
+
+The first raid requires a registered assault Scav. The second requires an excluded assault Scav. Only the verified shooter enters the stationary BigBrain layer. The driver searches for grounded, connected positions with clear sight, selects the PMC as the hostile target and aims at the requested collider. It checks the loaded firearm in single-shot mode, restores health and requests one shot. EFT handles projectiles, collisions, damage decisions and health. The driver checks the damage trial's 0.1 coefficient before firing. Hits can still kill the PMC.
+
+The driver tries chest shots at 5, 10, 25 and 50 metres before head shots at the same distances. Each combination ends after two matched impacts, five commands or 12 seconds. A matched denial ends shooting for cleanup. A death ends the raid and requires a verified killed result, world disposal and menu return. Either outcome can leave later combinations untested.
+
+Append `-ShotRange 25`, `-ShotPart Head` or both to repeat a subset in fresh raids. For a reproducible series, run at least two pairs per range. Check the weapon and ammunition template IDs in `.shots` before pooling. Random Scav loadouts may differ or lack single-shot mode. The driver records placement, commands and timeout reasons in `.driver`. Keep the paired `.jsonl`, `.driver`, `.sain` and `.shots` files together.
+
+```powershell
+python -B observer/verify_shots.py --controlled FIRST.jsonl RETRY.jsonl
+```
+
+Supply distinct captures from the same build and test conditions. The verifier requires two valid hits per combination within 0.35 m of the requested actor separation. It matches each command to a single projectile, the actual body part, decision-time registration and local health change. It reports the miss controller and legacy owner callback separately. The miss controller record includes whether EFT ran (`original`), its result at the first postfix (`initial`) and the final result (`allowed`). Misses, extra projectiles, armor, interference, incomplete records and lethal raids cannot establish a registered refusal. Exit code 0 means complete coverage, 1 indicates a failure and 2 means inconclusive. These commands test damage processing. Use the ordinary encounter trials to assess voluntary aim and firing.
 
 ## Check bot personalities
 

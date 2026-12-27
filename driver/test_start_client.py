@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -14,6 +15,25 @@ import start_client
 
 
 class DirectLaunchTests(unittest.TestCase):
+    def test_controlled_shooting_requires_an_invisible_factory_damage_pair(self):
+        script = Path(__file__).with_name("run.ps1")
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "EscapeFromTarkov.exe").touch()
+            for options, message in (
+                (["-ShotPart", "Chest"], "Shot filters require -ControlledShooting"),
+                (["-ShotRange", "5"], "Shot filters require -ControlledShooting"),
+                (["-ControlledShooting", "-DamageTrial", "-Factory"], "Controlled shooting requires"),
+                (["-ControlledShooting", "-Invisible", "-Factory"], "Controlled shooting requires"),
+                (["-ControlledShooting", "-Invisible", "-DamageTrial"], "Use -Factory"),
+                (["-ControlledShooting", "-Invisible", "-DamageTrial", "-Factory", "-CombatTrial"], "Use -Factory"),
+            ):
+                with self.subTest(options=options):
+                    result = subprocess.run(["pwsh", "-NoProfile", "-File", script, "-GameDir", folder,
+                                             "-StartClient", "-CloseClient", "-Cancel", *options],
+                                            capture_output=True, timeout=15)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message.encode(), result.stderr)
+
     def test_invisible_child_owns_a_non_input_desktop_after_launch_returns(self):
         from private_desktop import launch
 

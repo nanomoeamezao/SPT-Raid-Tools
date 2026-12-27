@@ -2,7 +2,9 @@ param([Parameter(Mandatory)][string]$GameDir,
       [switch]$StartClient, [switch]$Cancel, [switch]$LowGraphics, [switch]$Invisible, [switch]$Desktop2, [switch]$CloseClient,
       [switch]$HearingTrial, [switch]$KeepAwake, [switch]$Factory, [switch]$Encounters, [switch]$LongRun, [switch]$Warp,
       [switch]$ScavPair, [switch]$EditorTrial, [ValidatePattern('^[0-9a-f]{32}$')][string]$EditorVerify,
-      [switch]$CombatTrial, [switch]$SoundTrial, [switch]$DamageTrial, [switch]$Traversal)
+      [switch]$CombatTrial, [switch]$SoundTrial, [switch]$DamageTrial, [switch]$Traversal,
+      [switch]$ControlledShooting, [ValidateSet('5','10','25','50')][string]$ShotRange,
+      [ValidateSet('Head','Chest')][string]$ShotPart)
 
 $ErrorActionPreference = 'Stop'
 $launchOptions = @()
@@ -19,6 +21,10 @@ if ($Warp -and ((!$Desktop2 -and !$Invisible) -or !$LowGraphics -or !$CloseClien
 if ($HearingTrial -and !$CloseClient) { throw 'Hearing trials require a fresh client with -CloseClient.' }
 if ($Factory -and !$CloseClient) { throw 'Factory requires -CloseClient.' }
 if ($Traversal -and !$CombatTrial) { throw 'Use -Traversal with -Factory -CombatTrial.' }
+if ($ControlledShooting -and (!$DamageTrial -or !$Invisible)) {
+    throw 'Controlled shooting requires -DamageTrial and -Invisible.'
+}
+if (!$ControlledShooting -and ($ShotRange -or $ShotPart)) { throw 'Shot filters require -ControlledShooting.' }
 if ($CombatTrial -or $SoundTrial -or $DamageTrial) {
     if (!$Factory -or $Encounters -or $ScavPair -or $LongRun -or $HearingTrial -or $EditorTrial -or $EditorVerify -or
         ($CombatTrial -and ($SoundTrial -or $DamageTrial)) -or ($SoundTrial -and $DamageTrial)) {
@@ -176,6 +182,11 @@ try {
     if ($Traversal) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"combat":true,"traversal":true}' }
     if ($SoundTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"sound":true}' }
     if ($DamageTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"damage":true}' }
+    if ($ControlledShooting) {
+        $range = if ($ShotRange) { $ShotRange } else { 'all' }
+        $part = if ($ShotPart) { $ShotPart.ToLowerInvariant() } else { 'all' }
+        $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"shooting":"' + "$range-$part" + '"}'
+    }
     if ($EditorTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"editor":true}' }
     if ($EditorVerify) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"editorVerify":"' + $EditorVerify + '"}' }
     $temp = "$request.$([guid]::NewGuid().ToString('N')).tmp"

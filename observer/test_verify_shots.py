@@ -1,4 +1,9 @@
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 
 class ShotVerificationTests(unittest.TestCase):
@@ -208,6 +213,265 @@ t 2 Done complete"""
 
     def test_truncated_capture_is_inconclusive(self):
         self.assertEqual(self.verify(self.trace(self.damage())[:-1], "damage")[0], "inconclusive")
+
+
+class ControlledVerificationTests(unittest.TestCase):
+    def capture(self, ranges=(5, 10, 25, 50), repeats=2, stamp="trial"):
+        records = [{"kind": "ready", "schema": 2, "world": 0, "frame": 0}]
+        trace = []
+        for world, owner in enumerate(("registered", "excluded"), 1):
+            unit = -world
+            start = world * 200
+            end = start + 100
+            trace.extend(f"{stamp} {world} Raid {event}" for event in (
+                "test-pmc damageable",
+                "damage coefficient=0.1",
+                "encounter spawn-verified slot=1 role=assault side=Savage",
+                "damage ready full-health",
+                f"damage start shooter={unit} frame={start}",
+                f"damage end frame={end}",
+                "encounter cleanup-verified slot=1",
+            ))
+            cases = [(distance, part) for distance in ranges for part in ("Head", "Chest") for _ in range(repeats)]
+            for attempt, (distance, part) in enumerate(cases, 1):
+                frame = start + attempt * 5
+                actor = dict(shooter=world, target=3, owner=owner, unit=unit, role="assault")
+                impact = dict(shot=attempt, impact=attempt, shooter=world, target=3, part=part)
+                allowed = owner == "registered" or part == "Chest"
+                records.extend(dict(world=world, **row) for row in (
+                    dict(kind="command", command=attempt, frame=frame, range=distance, part=part,
+                         distance=distance, full=True, clear=True, hostile=True, acquired=True, ready=True, **actor),
+                    dict(kind="fire", command=attempt, shot=attempt, fireIndex=attempt - 1, frame=frame + 1,
+                         distance=distance + 0.1, **actor),
+                    dict(kind="release", command=attempt, frame=frame + 1, accepted=True, stable=True, count=1),
+                    dict(kind="decision", frame=frame + 2, controller="miss", owner=owner, combat=False,
+                         allowed=allowed, original=True, initial=allowed, armor=False, damage=60,
+                         type="Bullet", fireIndex=attempt - 1, **impact),
+                    dict(kind="impact", frame=frame + 2, local=True, damageable=True, coefficient=0.1,
+                         before=100, after=95 if allowed else 100, armor=False, **impact),
+                ))
+            records.append(dict(kind="end", world=world, frame=end + 1))
+        trace.append(f"{stamp} 2 Done complete")
+        return records, "\n".join(trace)
+
+    def verify(self, *captures):
+        from verify_shots import verify_controlled
+
+        status, details = verify_controlled(captures)
+        return status, "\n".join(details)
+
+    def test_controlled_cli_requires_clean_paired_sain_lifecycle(self):
+        from test_verify import mixed_capture
+
+        log, sain = mixed_capture()
+        records, trace = self.capture()
+        lifecycle = list(map(json.loads, log))
+        ends = {row["world"]: row["frame"] for row in records if row["kind"] == "end"}
+        for frame, row in enumerate(lifecycle):
+            world, kind = row["world"], row["kind"]
+            row["frame"] = 200 * world + frame
+            if world and kind in ("world_end", "menu"):
+                row["frame"] = ends[world] + (kind == "menu")
+        for row in sain:
+            row["frame"] = ends[row["world"]]
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "raid.jsonl"
+            path.write_text("\n".join(map(json.dumps, lifecycle)))
+            path.with_suffix(".shots").write_text("\n".join(map(json.dumps, records)))
+            path.with_suffix(".driver").write_text(trace)
+            probe = path.with_suffix(".sain")
+            probe.write_text("\n".join(map(json.dumps, sain)))
+            command = [sys.executable, "-B", str(Path(__file__).with_name("verify_shots.py")), "--controlled", str(path)]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            sain[1]["activeSet"] = 1
+            probe.write_text("\n".join(map(json.dumps, sain)))
+            result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("teardown incomplete", result.stdout)
+
+    def test_complete_repeated_matrix_passes(self):
+        status, details = self.verify(self.capture())
+        self.assertEqual(status, "pass")
+        self.assertIn("registered 50 m Chest: commands=2, actual projectiles=2, measured range=50.10-50.10 m", details)
+        self.assertIn("miss: allowed=0, denied=2, original skipped=0, confirmed refusals=0", details)
+        self.assertIn("legacy: allowed=0, denied=0", details)
+
+    def test_commanded_shots_cannot_supply_natural_aim_or_damage_trials(self):
+        from verify_shots import verify
+
+        records, trace = self.capture()
+        for mode in ("aim", "damage"):
+            self.assertEqual(verify(records, mode, trace)[0], "inconclusive")
+
+    def test_distinct_captures_pool_but_repeated_capture_cannot_fill_matrix(self):
+        first = self.capture(repeats=1)
+        second = self.capture(repeats=1, stamp="other trial")
+        self.assertEqual(self.verify(first, second)[0], "pass")
+        status, details = self.verify(first, first)
+        self.assertEqual(status, "inconclusive")
+        self.assertIn("duplicate controlled capture", details)
+        self.assertIn("valid hits=1/2", details)
+
+    def test_registered_refusal_requires_matched_unarmored_unchanged_health(self):
+        records, trace = self.capture()
+        decision, impact = records[4:6]
+        decision.update(allowed=False, initial=False)
+        status, details = self.verify((records, trace))
+        self.assertEqual(status, "inconclusive")
+        self.assertIn("health changed despite a denial", details)
+        impact.update(after=100, armor=True)
+        status, details = self.verify((records, trace))
+        self.assertEqual(status, "inconclusive")
+        self.assertIn("armor evidence", details)
+        impact.update(armor=False)
+        status, details = self.verify((records, trace))
+        self.assertEqual(status, "fail")
+        self.assertIn("miss refused damage for the registered shooter with unchanged health", details)
+
+    def test_legacy_and_miss_are_reported_separately(self):
+        records, trace = self.capture()
+        records.insert(5, records[4] | dict(controller="legacy", allowed=False))
+        records[6]["after"] = 100
+        status, details = self.verify((records, trace))
+        self.assertEqual(status, "fail")
+        self.assertIn("legacy refused damage for the registered shooter", details)
+        self.assertIn("legacy: allowed=0, denied=1, original skipped=0, confirmed refusals=1", details)
+        self.assertIn("miss: allowed=2, denied=0, original skipped=0, confirmed refusals=0", details)
+
+    def test_decision_must_run_original(self):
+        for owner in ("registered", "excluded", "unknown"):
+            with self.subTest(owner=owner):
+                records, trace = self.capture()
+                decision = next(row for row in records if row["world"] == (1 if owner == "registered" else 2)
+                                and row["kind"] == "decision")
+                decision.update(owner=owner, original=False)
+                status, details = self.verify((records, trace))
+                self.assertEqual(status, "fail")
+                self.assertIn(f"miss skipped the original decision for {owner}", details)
+
+    def test_missing_original_result_or_mismatched_bullet_cannot_supply_a_hit(self):
+        for field in ("initial", "fireIndex", "type"):
+            records, trace = self.capture()
+            del records[4][field]
+            self.assertEqual(self.verify((records, trace))[0], "inconclusive")
+        for change in (dict(fireIndex=1), dict(type="Melee")):
+            records, trace = self.capture()
+            records[4].update(change)
+            self.assertEqual(self.verify((records, trace))[0], "inconclusive")
+
+    def test_only_registered_head_hit_can_change_from_denied_to_allowed(self):
+        records, trace = self.capture()
+        records[4].update(initial=False)
+        self.assertEqual(self.verify((records, trace))[0], "pass")
+        for owner, part in (("excluded", "Head"), ("registered", "Chest"), ("unknown", "Head")):
+            records, trace = self.capture()
+            row = next(r for r in records if r["kind"] == "decision" and r["part"] == part
+                       and r["owner"] == ("registered" if owner == "unknown" else owner))
+            row.update(initial=False, allowed=True, owner=owner)
+            self.assertEqual(self.verify((records, trace))[0], "fail")
+
+    def test_missing_impact_is_a_miss_and_cannot_supply_a_hit(self):
+        records, trace = self.capture()
+        del records[4:6]
+        status, details = self.verify((records, trace))
+        self.assertEqual(status, "inconclusive")
+        self.assertIn("misses=1, valid hits=1/2", details)
+
+    def test_decision_without_an_impact_is_neither_a_miss_nor_a_refusal(self):
+        records, trace = self.capture()
+        records[4].update(allowed=False, initial=False, impact=0, shot=0)
+        del records[5]
+        status, details = self.verify((records, trace))
+        self.assertEqual(status, "inconclusive")
+        self.assertIn("misses=0, valid hits=1/2", details)
+        self.assertIn("decision without a matched impact", details)
+
+    def test_cleared_goal_needs_same_frame_exact_aim_and_confirmed_impact(self):
+        records, trace = self.capture()
+        command, fire = records[1:3]
+        command["point"] = [5.0, 1.5, 0.1]
+        fire.update(frame=command["frame"], target=0, end=command["point"])
+        self.assertEqual(self.verify((records, trace))[0], "pass")
+        for change in (dict(frame=command["frame"] + 1), dict(target=6), dict(end=[5.0, 1.3, 0.1])):
+            records[2] = fire | change
+            self.assertEqual(self.verify((records, trace))[0], "inconclusive")
+        records[2] = fire
+        records[5]["target"] = 6
+        self.assertEqual(self.verify((records, trace))[0], "inconclusive")
+
+    def test_out_of_range_wrong_part_and_ambient_impact_are_incomplete(self):
+        for reason in ("projectile does not match command", "wrong body part", "other projectile hit the local PMC"):
+            with self.subTest(reason=reason):
+                records, trace = self.capture()
+                if reason.startswith("projectile"):
+                    records[2]["distance"] = 4.5
+                elif reason.startswith("wrong"):
+                    records[4]["part"] = records[5]["part"] = "Stomach"
+                else:
+                    records.insert(6, records[5] | dict(impact=99, shot=99, shooter=99))
+                status, details = self.verify((records, trace))
+                self.assertEqual(status, "inconclusive")
+                self.assertIn(reason, details)
+
+    def test_wrong_fire_order_duplicate_decisions_and_expired_window_are_incomplete(self):
+        for reason in ("projectile does not match command", "ambiguous controller decision", "no local impact"):
+            with self.subTest(reason=reason):
+                records, trace = self.capture()
+                if reason.startswith("projectile"):
+                    records[2], records[3] = records[3], records[2]
+                elif reason.startswith("ambiguous"):
+                    records.insert(5, records[4].copy())
+                else:
+                    trace = trace.replace("damage end frame=300", "damage end frame=206")
+                status, details = self.verify((records, trace))
+                self.assertEqual(status, "inconclusive")
+                self.assertIn(reason, details)
+
+    def test_same_projectile_can_penetrate_without_adding_a_second_trial_hit(self):
+        records, trace = self.capture()
+        records.insert(6, records[5] | dict(impact=99, part="LeftArm"))
+        records.insert(7, records[5] | dict(impact=100, local=False, target=99))
+        status, details = self.verify((records, trace))
+        self.assertEqual(status, "pass")
+        self.assertIn("Local impacts: Head=2, LeftArm=1", details)
+
+    def test_unlinked_decision_makes_the_intended_hit_inconclusive(self):
+        records, trace = self.capture()
+        records.insert(5, records[4] | dict(impact=0, shot=0))
+        status, details = self.verify((records, trace))
+        self.assertEqual(status, "inconclusive")
+        self.assertIn("unlinked controller decision", details)
+
+    def test_only_same_shot_zero_damage_followups_after_impact_are_separate(self):
+        records, trace = self.capture()
+        records[2]["fireIndex"] = records[4]["fireIndex"] = 7
+        extra = records[4] | dict(impact=0, shot=0, damage=0, fireIndex=7, type="Bullet")
+        records.insert(6, extra)
+        self.assertEqual(self.verify((records, trace))[0], "pass")
+        for change in (dict(fireIndex=8), dict(damage=10), dict(owner="unknown"), dict(original=False)):
+            records[6] = extra | change
+            self.assertEqual(self.verify((records, trace))[0], "inconclusive")
+
+    def test_verified_lethal_exit_cannot_establish_refusal(self):
+        records, trace = self.capture()
+        records[4].update(allowed=False, initial=False)
+        records[5].update(after=100)
+        trace = trace.replace("trial 1 Raid encounter cleanup-verified slot=1",
+                              "trial 1 Raid damage player-killed\ntrial 1 Results disposed\n"
+                              "trial 1 Results damage verified-killed\ntrial 1 Results results-main-menu")
+        status, details = self.verify((records, trace))
+        self.assertEqual(status, "inconclusive")
+        self.assertIn("lethal raid cannot establish refusal", details)
+
+    def test_missing_cleanup_discards_capture(self):
+        records, trace = self.capture()
+        records[4].update(allowed=False, initial=False)
+        records[5].update(after=100)
+        status, details = self.verify((records, trace.replace("cleanup-verified", "cleanup-timeout")))
+        self.assertEqual(status, "inconclusive")
+        self.assertIn("missing controlled damage trial or cleanup", details)
 
 
 if __name__ == "__main__":
