@@ -122,6 +122,9 @@ public sealed partial class Driver : BasePlugin
     private void Finish(string reason)
     {
         phase = Phase.Done;
+#if COMBAT_PROBE && EDITOR_PROBE
+        TraversalLayer.Runner = null;
+#endif
         try
         {
 #if EDITOR_PROBE
@@ -199,6 +202,10 @@ public sealed partial class Driver : BasePlugin
                 closeClient |= hearingTrial;
 #if COMBAT_PROBE
                 combatTrial = payload == """{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"combat":true}""";
+#if EDITOR_PROBE
+                traversal = payload == """{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"combat":true,"traversal":true}""";
+                combatTrial |= traversal;
+#endif
                 soundTrial = payload == """{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"sound":true}""";
                 damageTrial = payload == """{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"damage":true}""";
                 if (combatTrial || damageTrial) encounters = scavPair = true;
@@ -211,6 +218,9 @@ public sealed partial class Driver : BasePlugin
                     return;
                 }
                 if (!Entry.LocalMatchingInstalled()) { Finish("missing-singleplayer-patches"); return; }
+#if COMBAT_PROBE && EDITOR_PROBE
+                if (traversal) TraversalLayer.Register();
+#endif
                 reader = new StreamReader(File.Open(capture, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
                 phase = Phase.Menu;
                 deadline = now + 180000;

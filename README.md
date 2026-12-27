@@ -86,6 +86,7 @@ Add options to `.\driver\run.ps1 -GameDir $game -StartClient -CloseClient`. Dayt
 | `-Factory -Encounters` | Spawns a BEAR and a USEC, checks placement, then looks for target acquisition, a bullet hit between the pair and removal of both bots. |
 | `-Factory -Encounters -ScavPair` | Pairs a Scav with a BEAR, then a USEC. The SAIN build switches Scavs to vanilla behavior in the second raid. |
 | `-Factory -CombatTrial` | Requires `-CombatProbe`. Uses the first clear pair of points from four fixed locations. Match the logged fixture index between runs. Observes the PMC and Scav for up to 20 seconds, then allows a surviving PMC time to resume patrol. |
+| `-Factory -CombatTrial -Traversal` | Requires the SAIN 4.5.1 combat build. Before spawning the Scav, the driver sends the controlled PMC up the northeast stairs in raid one and the southwest ramp in raid two. The usual combat encounters follow. |
 | `-Factory -DamageTrial` | Requires `-CombatProbe`. Places one Scav opposite the vulnerable test PMC and sets the damage coefficient to 0.1. A bullet can still kill the PMC. Restores health once at placement and checks head and chest health. Observes until head and body hits, death or a 20 second deadline. A lethal trial requires world disposal and a verified killed result. The second raid requests vanilla Scavs. |
 | `-Factory -SoundTrial` | Requires `-CombatProbe` and an equipped, lowered firearm. Sends a 1.125 m gear cue to check the observer, then seeks a clear spot near a SAIN PMC. Measures silence, aiming, lowering the weapon, walking and an attempted door breach. An unavailable breach leaves that cue inconclusive and preserves the earlier observations. |
 | `-HearingTrial` | Requires the SAIN build. Compares weak and loud simulated gunshots across vanilla Scavs and SAIN PMCs on Interchange or with `-Factory`. |
@@ -93,6 +94,8 @@ Add options to `.\driver\run.ps1 -GameDir $game -StartClient -CloseClient`. Dayt
 | `-Factory -EditorVerify KEY` | On a fresh SAIN launch, checks the saved preset, verifies ownership and deletes that trial preset. Use the 32-character key from the first phase. |
 
 Encounters, combat, sound and long runs set the test PMC's damage coefficient to zero in the local raid. The damage trial requires a positive starting coefficient and sets it to 0.1. The bots remain vulnerable. Interrupted editor trials can leave a temporary server preset. Missing stimuli, unverified spawns and incomplete combat leave a trial inconclusive.
+
+The traversal trial uses a temporary BigBrain layer for the spawned PMC. It requests a sprint through SAIN's mover after grounded placement. SAIN computes the path and drives the bot. The trial releases the layer before paired combat. This exercises the movement guards with a fixed goal. It does not reproduce an enemy's decisions. Keep the preset, navigation plugins and Factory bundle fixed when comparing runs with and without ORBIT.
 
 ## Check bot personalities
 
@@ -117,6 +120,7 @@ Look under `BepInEx/RaidObserver` in the game folder. Files from one launch shar
 | `python -B observer/performance.py PATH.jsonl` | Active frame-time percentiles and process private memory for each raid. |
 | `python -B observer/performance.py --comparison PATH.jsonl` | Separates active frames from the two frames before each confirmed bot death through five frames after. Requires complete windows and private memory at both menu visits. |
 | `python -B observer/verify_combat.py PATH.jsonl` | Reports all bots first, then the controlled pair from each verified placement until cleanup. Match fixture indices across builds. Other bots cannot supply the pair’s bend, handoff or excluded movement. Review simultaneous inputs and navmesh corrections by bot, layer and frame before attributing a fault. |
+| `python -B observer/verify_traversal.py PATH.jsonl` | Checks the same PMC at ordered 3D checkpoints with grounding and floor hits, steering and skipped corrections. A teleport during passage fails even if the bot arrives. The runner checks this automatically with `-Traversal`. Run the combat verifier separately for movement conflicts and handoffs. |
 | `python -B observer/verify_shots.py PATH.jsonl --aim` | Requires fresh aim recalculations on both paths, the final offset at firing, target loss and reacquisition, plus an excluded shooter. |
 | `python -B observer/verify_shots.py PATH.jsonl --damage` | Joins the controlled Scav's shots to local PMC impacts, controller decisions and health changes. Requires head and body evidence for registered and excluded shooters. Registration at the decision determines attribution. |
 | `python -B observer/verify_sounds.py PATH.jsonl` | Matches `.driver` cue windows with playback, delivery and listener records in `.sounds`. |

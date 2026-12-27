@@ -38,12 +38,26 @@ public sealed partial class Observer
         catch (Exception error) { CombatFailed(error); }
     }
 
+    private static object? Support(Player player, Vector3 position)
+    {
+        if (!string.Equals(instance?.map, "factory4_day", StringComparison.OrdinalIgnoreCase)) return null;
+        if (!(position.x is > 6 and < 20 && position.z is > 17 and < 27)
+            && !(position.x is > -25 and < -16 && position.z is > -20 and < -5)) return null;
+        bool hit = Physics.Raycast(position + Vector3.up * 0.45f, Vector3.down, out var floor, 1.5f,
+            player.MovementContext.GroundMask, QueryTriggerInteraction.Ignore);
+        return new {
+            grounded = player.MovementContext.IsGrounded, state = player.MovementContext.CurrentState?.Name.ToString() ?? "",
+            floor = hit ? floor.point.y : (float?)null, collider = hit ? floor.collider.name : null
+        };
+    }
+
     private sealed class Motion(BotOwner owner, string kind)
     {
         public readonly Motion? Parent = currentMotion;
         public readonly BotOwner Owner = owner;
         public readonly string Kind = kind;
         public readonly Vector3 Before = owner.GetPlayer.Position;
+        public readonly object? BeforeSupport = Support(owner.GetPlayer, owner.GetPlayer.Position);
         public int Commands;
     }
 
@@ -165,7 +179,8 @@ public sealed partial class Observer
             moving = path?.Moving == true, unit = owner.GetPlayer.GetInstanceID(),
             waypoint = path != null && corner >= 0 && corner < path.PathCorners.Count ? Point(path.PathCorners[corner].Position) : null,
             destination = Point(path?.Destination ?? owner.Mover.RealDestPoint),
-            before = Point(eventData.Before), after = Point(owner.GetPlayer.Position), ran, commands = eventData.Commands
+            before = Point(eventData.Before), after = Point(owner.GetPlayer.Position), ran, commands = eventData.Commands,
+            beforeSupport = eventData.BeforeSupport, afterSupport = Support(owner.GetPlayer, owner.GetPlayer.Position)
         }));
     }
 

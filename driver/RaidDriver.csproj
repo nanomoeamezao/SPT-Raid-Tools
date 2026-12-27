@@ -21,6 +21,9 @@
   <PropertyGroup Condition="'$(CombatProbe)' == 'true'">
     <DefineConstants>$(DefineConstants);COMBAT_PROBE</DefineConstants>
   </PropertyGroup>
+  <ItemGroup Condition="'$(CombatProbe)' == 'true' And '$(EditorProbe)' == 'true'">
+    <Reference Include="DrakiaXYZ-BigBrain" HintPath="$(Spt5GameDir)/BepInEx/plugins/DrakiaXYZ-BigBrain.dll" Private="false" />
+  </ItemGroup>
   <ItemGroup Condition="'$(SainProbe)' == 'true'">
     <Reference Include="SPTushonka.Common" HintPath="$(Spt5GameDir)/BepInEx/plugins/sptushonka/SPTushonka.Common.dll" Private="false" />
     <SainAssembly Include="SAIN;SAIN.Preset.Shared" />

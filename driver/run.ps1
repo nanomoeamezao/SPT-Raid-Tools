@@ -2,7 +2,7 @@ param([Parameter(Mandatory)][string]$GameDir,
       [switch]$StartClient, [switch]$Cancel, [switch]$LowGraphics, [switch]$Invisible, [switch]$Desktop2, [switch]$CloseClient,
       [switch]$HearingTrial, [switch]$KeepAwake, [switch]$Factory, [switch]$Encounters, [switch]$LongRun, [switch]$Warp,
       [switch]$ScavPair, [switch]$EditorTrial, [ValidatePattern('^[0-9a-f]{32}$')][string]$EditorVerify,
-      [switch]$CombatTrial, [switch]$SoundTrial, [switch]$DamageTrial)
+      [switch]$CombatTrial, [switch]$SoundTrial, [switch]$DamageTrial, [switch]$Traversal)
 
 $ErrorActionPreference = 'Stop'
 $launchOptions = @()
@@ -18,6 +18,7 @@ if ($Warp -and ((!$Desktop2 -and !$Invisible) -or !$LowGraphics -or !$CloseClien
 }
 if ($HearingTrial -and !$CloseClient) { throw 'Hearing trials require a fresh client with -CloseClient.' }
 if ($Factory -and !$CloseClient) { throw 'Factory requires -CloseClient.' }
+if ($Traversal -and !$CombatTrial) { throw 'Use -Traversal with -Factory -CombatTrial.' }
 if ($CombatTrial -or $SoundTrial -or $DamageTrial) {
     if (!$Factory -or $Encounters -or $ScavPair -or $LongRun -or $HearingTrial -or $EditorTrial -or $EditorVerify -or
         ($CombatTrial -and ($SoundTrial -or $DamageTrial)) -or ($SoundTrial -and $DamageTrial)) {
@@ -114,7 +115,12 @@ if ($StartClient) {
     if ($LASTEXITCODE -or $clientId -notmatch '^[0-9]+$') { throw 'Direct SPT launch failed.' }
     $started = Get-Process -Id $clientId -ErrorAction Stop
     [void]$started.Handle
-    if ($started.Path -ne "$game\EscapeFromTarkov.exe" -or $started.StartTime -lt $launchTime) { throw 'Unexpected client process.' }
+    for ($retry = 0; !$started.HasExited -and !$started.Path -and $retry -lt 20; $retry++) {
+        Start-Sleep -Milliseconds 100
+        $started.Refresh()
+    }
+    if ($started.Path -ne "$game\EscapeFromTarkov.exe") { throw 'Unexpected client executable.' }
+    if ($started.StartTime -lt $launchTime) { throw 'Client predates this launch.' }
 }
 try {
     if ($StartClient) {
@@ -167,6 +173,7 @@ try {
     if ($ScavPair) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"scavPair":true}' }
     if ($LongRun) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"long":true}' }
     if ($CombatTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"combat":true}' }
+    if ($Traversal) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"combat":true,"traversal":true}' }
     if ($SoundTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"sound":true}' }
     if ($DamageTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"damage":true}' }
     if ($EditorTrial) { $payload = '{"profile":"SPTRaidTest","map":"factory4_day","raids":2,"close":true,"editor":true}' }
@@ -191,6 +198,10 @@ try {
             if ($CloseClient -and !$client[0].WaitForExit(30000)) { throw 'Client still running after menu exit request.' }
             & python -B "$PSScriptRoot\..\observer\verify.py" $capture
             if ($LASTEXITCODE) { throw 'Observer rejected the capture.' }
+            if ($Traversal) {
+                & python -B "$PSScriptRoot\..\observer\verify_traversal.py" $capture
+                if ($LASTEXITCODE) { throw 'Factory traversal failed or incomplete.' }
+            }
             if ($Encounters -or $CombatTrial) {
                 & python -B "$PSScriptRoot\..\observer\verify_encounters.py" $trace.FullName
                 if ($LASTEXITCODE) { throw 'Encounter evidence incomplete.' }

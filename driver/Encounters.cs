@@ -55,6 +55,13 @@ public sealed partial class Driver
             switch (trial.Stage)
             {
                 case EncounterStage.Spawning:
+#if COMBAT_PROBE && EDITOR_PROBE
+                    if (traversal && trial.Spawning == 1 && !Traverse(trial, now))
+                    {
+                        next = now + 50;
+                        break;
+                    }
+#endif
                     SpawnStep(trial, now);
                     break;
                 case EncounterStage.Positioning:
